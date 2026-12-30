@@ -33,6 +33,8 @@ pub struct KeyOutput {
     pub shifted: String,
     /// AltGr output string (if any).
     pub altgr: String,
+    /// True if this physical key is a dead key in this layout (e.g. `^`, `´` in FR/DE/ES).
+    pub is_dead_key: bool,
 }
 
 /// Complete physical-key mapping for a single installed OS keyboard layout.
@@ -45,7 +47,7 @@ pub struct LayoutMap {
     pub badge: String,
     pub script: ScriptFamily,
     pub is_rtl: bool,
-    /// Indexed by normalized scancode (0..128). Direct O(1) lookup, minimal RAM.
+    /// Indexed by normalized scancode (0..128, including ISO `0x56`). Direct O(1) lookup.
     pub keys: Vec<KeyOutput>,
 }
 
@@ -63,19 +65,39 @@ impl LayoutMap {
         }
     }
 
-    /// Set the mapped output for a physical scancode (0..128).
     pub fn set_key(&mut self, scancode: u16, normal: &str, shifted: &str, altgr: &str) {
+        self.set_key_ext(scancode, normal, shifted, altgr, false);
+    }
+
+    pub fn set_key_ext(
+        &mut self,
+        scancode: u16,
+        normal: &str,
+        shifted: &str,
+        altgr: &str,
+        is_dead_key: bool,
+    ) {
         let idx = scancode as usize;
         if idx < self.keys.len() {
             self.keys[idx] = KeyOutput {
                 normal: normal.to_string(),
                 shifted: shifted.to_string(),
                 altgr: altgr.to_string(),
+                is_dead_key,
             };
         }
     }
 
+    /// Returns true if the given physical key is a dead key in this layout.
+    #[inline]
+    pub fn is_dead_key(&self, key: KeyStroke) -> bool {
+        let idx = key.scancode as usize;
+        idx < self.keys.len() && self.keys[idx].is_dead_key && !key.altgr
+    }
+
     /// Map a single physical `KeyStroke` into its output string in this layout.
+    /// Applies `caps_lock` ONLY when the key's base output in this layout is alphabetic
+    /// (matching real Windows/macOS/Linux behavior on punctuation & number keys!).
     #[inline]
     pub fn map_key(&self, key: KeyStroke) -> &str {
         let idx = key.scancode as usize;
@@ -84,8 +106,15 @@ impl LayoutMap {
         }
         let out = &self.keys[idx];
         if key.altgr && !out.altgr.is_empty() {
-            &out.altgr
-        } else if key.shift && !out.shifted.is_empty() {
+            return &out.altgr;
+        }
+        let base_is_alpha = !out.normal.is_empty() && out.normal.chars().all(|c| c.is_alphabetic());
+        let effective_shift = if base_is_alpha {
+            key.shift ^ key.caps_lock
+        } else {
+            key.shift
+        };
+        if effective_shift && !out.shifted.is_empty() {
             &out.shifted
         } else {
             &out.normal
@@ -107,13 +136,12 @@ impl LayoutMap {
         !s.is_empty() && s.chars().all(|c| c.is_alphabetic())
     }
 
-    /// Reverse-lookup: convert a string typed in `self` to its physical keystrokes (used for manual selection conversion).
+    /// Reverse-lookup: convert a string typed in `self` to its physical keystrokes.
     pub fn text_to_keys(&self, text: &str) -> Vec<Option<KeyStroke>> {
         let mut result = Vec::with_capacity(text.chars().count());
         let chars: Vec<char> = text.chars().collect();
         let mut i = 0;
         while i < chars.len() {
-            // Try 2-char ligature match first (e.g., Arabic `لا`)
             let mut matched = None;
             if i + 1 < chars.len() {
                 let pair: String = chars[i..i + 2].iter().collect();
@@ -144,6 +172,7 @@ impl LayoutMap {
                 return Some(KeyStroke {
                     scancode: sc as u16,
                     shift: false,
+                    caps_lock: false,
                     altgr: false,
                     produced_len: target.encode_utf16().count() as u8,
                 });
@@ -152,6 +181,7 @@ impl LayoutMap {
                 return Some(KeyStroke {
                     scancode: sc as u16,
                     shift: true,
+                    caps_lock: false,
                     altgr: false,
                     produced_len: target.encode_utf16().count() as u8,
                 });
@@ -160,6 +190,7 @@ impl LayoutMap {
                 return Some(KeyStroke {
                     scancode: sc as u16,
                     shift: false,
+                    caps_lock: false,
                     altgr: true,
                     produced_len: target.encode_utf16().count() as u8,
                 });
@@ -190,14 +221,10 @@ impl LayoutTable {
             .find(|l| l.lang_code.eq_ignore_ascii_case(lang_code))
     }
 
-    /// Returns true if *any* installed OS layout maps this physical key to an alphabetic letter.
-    /// Crucial so keys like `; ' , . [ ]` (which are Russian `ж э б ю х ъ` or German `ä ö ü`)
-    /// do NOT prematurely split the word buffer!
     pub fn is_letter_in_any_layout(&self, key: KeyStroke) -> bool {
         self.layouts.iter().any(|l| l.is_letter_key(key))
     }
 
-    /// Convert an arbitrary selected text from `from_id` to `to_id`, preserving unmapped chars (spaces, emojis, newlines).
     pub fn convert_text(&self, text: &str, from_id: LayoutId, to_id: LayoutId) -> Option<String> {
         let from = self.by_id(from_id)?;
         let to = self.by_id(to_id)?;
@@ -206,7 +233,6 @@ impl LayoutTable {
         let chars: Vec<char> = text.chars().collect();
         let mut i = 0;
         while i < chars.len() {
-            // Try 2-char ligature first
             if i + 1 < chars.len() {
                 let pair: String = chars[i..i + 2].iter().collect();
                 if let Some(ks) = from.find_key_for_str(&pair) {

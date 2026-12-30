@@ -11,12 +11,14 @@ pub const MAX_WORD_KEYS: usize = 64;
 pub struct KeyStroke {
     /// Hardware-independent scan code (Windows PS/2 Set 1 / normalized cross-platform code).
     pub scancode: u16,
-    /// True if Shift was active (XOR CapsLock for letters).
+    /// True if Shift was physically held.
     pub shift: bool,
+    /// True if CapsLock toggle was ON (applied ONLY to alphabetic keys, never punctuation/digits).
+    pub caps_lock: bool,
     /// True if AltGr (Right Alt / Ctrl+Alt) was active.
     pub altgr: bool,
     /// Number of UTF-16 code units / Backspace steps produced in the target app
-    /// (usually 1, or 2 for ligatures like Arabic `لا`).
+    /// (usually 1, 0 for dead keys, or 2 for ligatures like Arabic `لا`).
     pub produced_len: u8,
 }
 
@@ -39,6 +41,7 @@ impl KeyBuffer {
             keys: [KeyStroke {
                 scancode: 0,
                 shift: false,
+                caps_lock: false,
                 altgr: false,
                 produced_len: 0,
             }; MAX_WORD_KEYS],
@@ -47,8 +50,6 @@ impl KeyBuffer {
         }
     }
 
-    /// Push a physical keystroke into the buffer.
-    /// If the word exceeds `MAX_WORD_KEYS`, marks overflow so auto-switch will not mangle long tokens.
     pub fn push(&mut self, key: KeyStroke) {
         if self.overflowed {
             return;
@@ -61,7 +62,6 @@ impl KeyBuffer {
         }
     }
 
-    /// Pop the last keystroke when the user presses Backspace.
     pub fn pop(&mut self) -> Option<KeyStroke> {
         if self.overflowed {
             self.clear();
@@ -77,7 +77,6 @@ impl KeyBuffer {
         }
     }
 
-    /// Current slice of recorded keystrokes.
     #[inline]
     pub fn as_slice(&self) -> &[KeyStroke] {
         &self.keys[..self.len]
@@ -102,7 +101,7 @@ impl KeyBuffer {
     pub fn total_backspace_count(&self) -> usize {
         self.keys[..self.len]
             .iter()
-            .map(|k| k.produced_len.max(1) as usize)
+            .map(|k| k.produced_len as usize)
             .sum()
     }
 

@@ -1,4 +1,5 @@
 //! Minimal native Win32 System Tray icon (`Shell_NotifyIconW`), context menu, and HKCU Run autostart.
+//! Left-click / double-click opens Settings immediately; right-click opens quick menu.
 
 use layo_core::config::Config;
 use layo_core::rules::SwitchMode;
@@ -12,13 +13,14 @@ use windows_sys::Win32::System::Registry::{
     REG_SZ,
 };
 use windows_sys::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
+    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+    NOTIFYICONDATAW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
     DestroyIcon, DestroyMenu, GetCursorPos, PostQuitMessage, RegisterClassW, SetForegroundWindow,
     TrackPopupMenu, HICON, ICONINFO, MF_CHECKED, MF_SEPARATOR, MF_STRING, TPM_BOTTOMALIGN,
-    TPM_LEFTALIGN, WM_APP, WM_COMMAND, WM_RBUTTONUP, WNDCLASSW,
+    TPM_LEFTALIGN, WM_APP, WM_COMMAND, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
 };
 
 pub const WM_TRAY_ICON: u32 = WM_APP + 1;
@@ -32,14 +34,6 @@ pub const CMD_OPEN_CONFIG: usize = 1006;
 pub const CMD_TOGGLE_AUTOSTART: usize = 1007;
 pub const CMD_EXIT: usize = 1008;
 
-/// Callback trait invoked by the tray window when the user selects a menu item.
-pub trait TrayHandler {
-    fn current_config(&self) -> Config;
-    fn on_toggle_enabled(&mut self);
-    fn on_set_mode(&mut self, mode: SwitchMode);
-    fn on_toggle_autostart(&mut self);
-}
-
 thread_local! {
     static TRAY_CALLBACK: RefCell<Option<Box<dyn FnMut(usize)>>> = RefCell::new(None);
     static TRAY_STATE_FN: RefCell<Option<Box<dyn Fn() -> (bool, SwitchMode, bool)>>> = RefCell::new(None);
@@ -47,7 +41,8 @@ thread_local! {
 
 pub struct TrayIcon {
     hwnd: HWND,
-    hicon: HICON,
+    icon_active: HICON,
+    icon_paused: HICON,
 }
 
 impl TrayIcon {
@@ -60,7 +55,6 @@ impl TrayIcon {
         TRAY_STATE_FN.with(|s| *s.borrow_mut() = Some(Box::new(state_fn)));
 
         unsafe {
-
             let hinst = GetModuleHandleW(core::ptr::null());
             let class_name: Vec<u16> = "LayoTrayWindowClass\0".encode_utf16().collect();
             let wc = WNDCLASSW {
@@ -95,7 +89,8 @@ impl TrayIcon {
                 return None;
             }
 
-            let hicon = create_monochrome_tray_icon();
+            let icon_active = create_monochrome_tray_icon(false);
+            let icon_paused = create_monochrome_tray_icon(true);
 
             let mut nid: NOTIFYICONDATAW = core::mem::zeroed();
             nid.cbSize = core::mem::size_of::<NOTIFYICONDATAW>() as u32;
@@ -103,14 +98,38 @@ impl TrayIcon {
             nid.uID = 1;
             nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
             nid.uCallbackMessage = WM_TRAY_ICON;
-            nid.hIcon = hicon;
+            nid.hIcon = icon_active;
 
-            let tip: Vec<u16> = "Layo — Keyboard Layout Switcher".encode_utf16().collect();
+            let tip: Vec<u16> = "Layo — Click for Settings".encode_utf16().collect();
             let copy_len = tip.len().min(nid.szTip.len() - 1);
             nid.szTip[..copy_len].copy_from_slice(&tip[..copy_len]);
 
             Shell_NotifyIconW(NIM_ADD, &nid);
-            Some(Self { hwnd, hicon })
+            Some(Self {
+                hwnd,
+                icon_active,
+                icon_paused,
+            })
+        }
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        unsafe {
+            let mut nid: NOTIFYICONDATAW = core::mem::zeroed();
+            nid.cbSize = core::mem::size_of::<NOTIFYICONDATAW>() as u32;
+            nid.hWnd = self.hwnd;
+            nid.uID = 1;
+            nid.uFlags = NIF_ICON | NIF_TIP;
+            nid.hIcon = if paused { self.icon_paused } else { self.icon_active };
+            let tip_str = if paused {
+                "Layo (Paused) — Click for Settings"
+            } else {
+                "Layo (Active) — Click for Settings"
+            };
+            let tip: Vec<u16> = tip_str.encode_utf16().collect();
+            let copy_len = tip.len().min(nid.szTip.len() - 1);
+            nid.szTip[..copy_len].copy_from_slice(&tip[..copy_len]);
+            Shell_NotifyIconW(NIM_MODIFY, &nid);
         }
     }
 }
@@ -123,17 +142,28 @@ impl Drop for TrayIcon {
             nid.hWnd = self.hwnd;
             nid.uID = 1;
             Shell_NotifyIconW(NIM_DELETE, &nid);
-            if !self.hicon.is_null() {
-                DestroyIcon(self.hicon);
+            if !self.icon_active.is_null() {
+                DestroyIcon(self.icon_active);
+            }
+            if !self.icon_paused.is_null() {
+                DestroyIcon(self.icon_paused);
             }
         }
     }
 }
 
-/// Generate a crisp 16×16 minimalist `L` badge icon directly in memory (zero external `.ico` file needed).
-unsafe fn create_monochrome_tray_icon() -> HICON {
+pub fn spawn_settings_window() {
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = Command::new(exe).arg("--settings").spawn();
+    }
+}
+
+unsafe fn create_monochrome_tray_icon(paused: bool) -> HICON {
     let mut color_pixels = [0u32; 16 * 16];
-    let mut mask_bits = [0u8; 32]; // 16 rows * 2 bytes
+    let mut mask_bits = [0u8; 32];
+
+    let bg = if paused { 0xFF52_525B } else { 0xFF18_181B };
+    let fg = if paused { 0xFFA1_A1AA } else { 0xFFFF_FFFF };
 
     for y in 0..16usize {
         for x in 0..16usize {
@@ -148,9 +178,9 @@ unsafe fn create_monochrome_tray_icon() -> HICON {
                 color_pixels[y * 16 + x] = 0x0000_0000;
                 mask_bits[y * 2 + (x / 8)] |= 1 << (7 - (x % 8));
             } else if is_l_glyph {
-                color_pixels[y * 16 + x] = 0xFFFF_FFFF; // crisp white `L`
+                color_pixels[y * 16 + x] = fg;
             } else {
-                color_pixels[y * 16 + x] = 0xFF1F_1F24; // dark graphite rounded square
+                color_pixels[y * 16 + x] = bg;
             }
         }
     }
@@ -178,7 +208,10 @@ unsafe extern "system" fn tray_wnd_proc(
 ) -> LRESULT {
     match msg {
         WM_TRAY_ICON => {
-            if (lparam as u32) == WM_RBUTTONUP {
+            let ev = lparam as u32;
+            if ev == WM_LBUTTONUP || ev == WM_LBUTTONDBLCLK {
+                spawn_settings_window();
+            } else if ev == WM_RBUTTONUP {
                 show_context_menu(hwnd);
             }
             0
@@ -186,11 +219,7 @@ unsafe extern "system" fn tray_wnd_proc(
         WM_COMMAND => {
             let cmd = wparam & 0xFFFF;
             match cmd {
-                CMD_OPEN_SETTINGS => {
-                    if let Ok(exe) = std::env::current_exe() {
-                        let _ = Command::new(exe).arg("--settings").spawn();
-                    }
-                }
+                CMD_OPEN_SETTINGS => spawn_settings_window(),
                 CMD_OPEN_CONFIG => {
                     let path = Config::config_path();
                     if !path.exists() {
@@ -198,9 +227,7 @@ unsafe extern "system" fn tray_wnd_proc(
                     }
                     let _ = Command::new("notepad.exe").arg(path).spawn();
                 }
-                CMD_EXIT => {
-                    PostQuitMessage(0);
-                }
+                CMD_EXIT => PostQuitMessage(0),
                 other => {
                     TRAY_CALLBACK.with(|c| {
                         if let Some(cb) = c.borrow_mut().as_mut() {
@@ -230,6 +257,8 @@ unsafe fn show_context_menu(hwnd: HWND) {
         AppendMenuW(menu, flags, id, wide.as_ptr());
     };
 
+    add_item(CMD_OPEN_SETTINGS, "Open Settings...", false);
+    AppendMenuW(menu, MF_SEPARATOR, 0, core::ptr::null());
     add_item(
         CMD_TOGGLE_ENABLED,
         if enabled { "Layo Active" } else { "Layo Paused" },
@@ -240,7 +269,6 @@ unsafe fn show_context_menu(hwnd: HWND) {
     add_item(CMD_MODE_NOTIFY, "Mode: Switch & Notify", mode == SwitchMode::SwitchNotify);
     add_item(CMD_MODE_MANUAL, "Mode: Manual Hotkey Only", mode == SwitchMode::ManualOnly);
     AppendMenuW(menu, MF_SEPARATOR, 0, core::ptr::null());
-    add_item(CMD_OPEN_SETTINGS, "Settings...", false);
     add_item(CMD_OPEN_CONFIG, "Edit config.toml", false);
     add_item(CMD_TOGGLE_AUTOSTART, "Start with Windows", autostart);
     AppendMenuW(menu, MF_SEPARATOR, 0, core::ptr::null());
@@ -253,7 +281,6 @@ unsafe fn show_context_menu(hwnd: HWND) {
     DestroyMenu(menu);
 }
 
-/// Enable or disable Layo autostart in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
 pub fn set_autostart(enabled: bool) -> Result<(), String> {
     unsafe {
         let subkey: Vec<u16> = "Software\\Microsoft\\Windows\\CurrentVersion\\Run\0"

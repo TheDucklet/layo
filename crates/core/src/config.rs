@@ -1,5 +1,4 @@
 //! Zero-dependency lightweight TOML configuration parser & serializer for Layo.
-//! Keeps the background daemon free of heavy serde/toml crates (~0 KB overhead).
 
 use crate::rules::{AppRule, SwitchMode};
 use std::path::{Path, PathBuf};
@@ -29,6 +28,30 @@ impl OsdPosition {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OsdStyle {
+    /// Compact pill showing `EN→RU` (~56×20 px).
+    Compact,
+    /// Ultra-minimal badge showing only target language `RU` (~30×19 px).
+    Micro,
+}
+
+impl OsdStyle {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            OsdStyle::Compact => "compact",
+            OsdStyle::Micro => "micro",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "micro" => OsdStyle::Micro,
+            _ => OsdStyle::Compact,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Config {
     pub enabled: bool,
@@ -36,11 +59,16 @@ pub struct Config {
     pub sensitivity: f32,
     pub show_osd: bool,
     pub osd_position: OsdPosition,
+    pub osd_style: OsdStyle,
     pub osd_duration_ms: u32,
     pub pause_in_games: bool,
     pub pause_in_passwords: bool,
     pub auto_learn_on_undo: bool,
     pub undo_window_ms: u64,
+    /// Opt-in: fix obvious 1-edit fast-typing typos (`првиет -> привет`). OFF by default.
+    pub typo_fix: bool,
+    /// Opt-in: join mandatory closed-class hyphen particles (`где то -> где-то`). OFF by default.
+    pub auto_hyphen: bool,
     pub hotkey_convert: String,
     pub hotkey_undo: String,
     pub hotkey_pause: String,
@@ -56,13 +84,16 @@ impl Default for Config {
             sensitivity: 1.0,
             show_osd: true,
             osd_position: OsdPosition::Caret,
-            osd_duration_ms: 850,
+            osd_style: OsdStyle::Compact,
+            osd_duration_ms: 750,
             pause_in_games: true,
             pause_in_passwords: true,
             auto_learn_on_undo: true,
-            undo_window_ms: 4000,
+            undo_window_ms: 5000,
+            typo_fix: false,
+            auto_hyphen: false,
             hotkey_convert: "Pause".to_string(),
-            hotkey_undo: "Esc".to_string(),
+            hotkey_undo: "Ctrl+Z".to_string(),
             hotkey_pause: "Ctrl+Alt+P".to_string(),
             start_with_os: false,
             app_rules: vec![
@@ -77,7 +108,6 @@ impl Default for Config {
 }
 
 impl Config {
-    /// Default OS-appropriate config directory (`%APPDATA%\Layo` on Windows, `~/.config/layo` on Unix).
     pub fn config_dir() -> PathBuf {
         #[cfg(windows)]
         {
@@ -156,6 +186,7 @@ impl Config {
                 }
                 "show_osd" => cfg.show_osd = val == "true",
                 "osd_position" => cfg.osd_position = OsdPosition::from_str(val),
+                "osd_style" => cfg.osd_style = OsdStyle::from_str(val),
                 "osd_duration_ms" => {
                     if let Ok(ms) = val.parse::<u32>() {
                         cfg.osd_duration_ms = ms.clamp(200, 3000);
@@ -169,6 +200,8 @@ impl Config {
                         cfg.undo_window_ms = ms.clamp(500, 15000);
                     }
                 }
+                "typo_fix" => cfg.typo_fix = val == "true",
+                "auto_hyphen" => cfg.auto_hyphen = val == "true",
                 "hotkey_convert" => cfg.hotkey_convert = val.to_string(),
                 "hotkey_undo" => cfg.hotkey_undo = val.to_string(),
                 "hotkey_pause" => cfg.hotkey_pause = val.to_string(),
@@ -184,7 +217,7 @@ impl Config {
     }
 
     pub fn to_toml(&self) -> String {
-        let mut s = String::with_capacity(512);
+        let mut s = String::with_capacity(640);
         s.push_str("# Layo Configuration — https://github.com/TheDucklet/layo\n\n");
         s.push_str("[general]\n");
         s.push_str(&format!("enabled = {}\n", self.enabled));
@@ -192,11 +225,14 @@ impl Config {
         s.push_str(&format!("sensitivity = {:.2}\n", self.sensitivity));
         s.push_str(&format!("show_osd = {}\n", self.show_osd));
         s.push_str(&format!("osd_position = \"{}\"\n", self.osd_position.as_str()));
+        s.push_str(&format!("osd_style = \"{}\"\n", self.osd_style.as_str()));
         s.push_str(&format!("osd_duration_ms = {}\n", self.osd_duration_ms));
         s.push_str(&format!("pause_in_games = {}\n", self.pause_in_games));
         s.push_str(&format!("pause_in_passwords = {}\n", self.pause_in_passwords));
         s.push_str(&format!("auto_learn_on_undo = {}\n", self.auto_learn_on_undo));
         s.push_str(&format!("undo_window_ms = {}\n", self.undo_window_ms));
+        s.push_str(&format!("typo_fix = {}\n", self.typo_fix));
+        s.push_str(&format!("auto_hyphen = {}\n", self.auto_hyphen));
         s.push_str(&format!("start_with_os = {}\n\n", self.start_with_os));
 
         s.push_str("[hotkeys]\n");

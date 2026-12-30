@@ -2,16 +2,17 @@
 //! Spawned ONLY when the user opens Settings (`layo --settings`) and exits completely
 //! when closed so the background daemon keeps 0 bytes of WebView overhead.
 
-use layo_core::config::Config;
+use layo_core::config::{Config, OsdStyle};
 use layo_core::detector::{detect_wrong_layout, DetectionResult};
 use layo_core::keymap::LayoutTable;
 use layo_core::packs::{registry_all, ALL_PACKS};
 use layo_core::rules::{AppRule, RuleStore, SwitchMode};
+use std::path::PathBuf;
 use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::window::WindowBuilder;
-use wry::WebViewBuilder;
+use wry::{WebContext, WebViewBuilder};
 
 const HTML_UI: &str = include_str!("../ui/index.html");
 
@@ -42,7 +43,12 @@ where
     let init_json = build_init_json(&config, &layouts);
     let layouts_for_test = layouts.clone();
 
-    let webview = WebViewBuilder::new()
+    // Always store WebView2 user data in a writable per-user directory (never next to layo.exe!)
+    let web_data_dir = webview_data_dir();
+    let _ = std::fs::create_dir_all(&web_data_dir);
+    let mut web_ctx = WebContext::new(Some(web_data_dir));
+
+    let webview = WebViewBuilder::with_web_context(&mut web_ctx)
         .with_html(HTML_UI)
         .with_ipc_handler(move |req| {
             let body = req.body();
@@ -202,12 +208,15 @@ fn build_init_json(cfg: &Config, layouts: &LayoutTable) -> String {
     ign_json.push(']');
 
     format!(
-        "{{\"config\":{{\"enabled\":{},\"mode\":{},\"sensitivity\":{:.2},\"show_osd\":{},\"osd_duration_ms\":{},\"pause_in_games\":{},\"pause_in_passwords\":{},\"auto_learn_on_undo\":{},\"start_with_os\":{},\"hotkey_convert\":{},\"hotkey_undo\":{},\"hotkey_pause\":{},\"app_rules\":{}}},\"layouts\":{},\"ignore_words\":{}}}",
+        "{{\"config\":{{\"enabled\":{},\"mode\":{},\"sensitivity\":{:.2},\"show_osd\":{},\"osd_style\":{},\"osd_duration_ms\":{},\"typo_fix\":{},\"auto_hyphen\":{},\"pause_in_games\":{},\"pause_in_passwords\":{},\"auto_learn_on_undo\":{},\"start_with_os\":{},\"hotkey_convert\":{},\"hotkey_undo\":{},\"hotkey_pause\":{},\"app_rules\":{}}},\"layouts\":{},\"ignore_words\":{}}}",
         cfg.enabled,
         json_escape(cfg.mode.as_str()),
         cfg.sensitivity,
         cfg.show_osd,
+        json_escape(cfg.osd_style.as_str()),
         cfg.osd_duration_ms,
+        cfg.typo_fix,
+        cfg.auto_hyphen,
         cfg.pause_in_games,
         cfg.pause_in_passwords,
         cfg.auto_learn_on_undo,
@@ -221,6 +230,16 @@ fn build_init_json(cfg: &Config, layouts: &LayoutTable) -> String {
     )
 }
 
+fn webview_data_dir() -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            return PathBuf::from(local).join("Layo").join("WebView2");
+        }
+    }
+    Config::config_dir().join("webview")
+}
+
 /// Minimal zero-dependency parser for the controlled JSON payload emitted by `index.html`.
 fn parse_save_payload(json: &str) -> Option<(Config, Vec<String>)> {
     let mut cfg = Config::default();
@@ -229,7 +248,10 @@ fn parse_save_payload(json: &str) -> Option<(Config, Vec<String>)> {
     if let Some(s) = extract_str(json, "\"mode\"") { cfg.mode = SwitchMode::from_str(&s); }
     if let Some(f) = extract_num(json, "\"sensitivity\"") { cfg.sensitivity = (f as f32).clamp(0.5, 1.5); }
     if let Some(b) = extract_bool(json, "\"show_osd\"") { cfg.show_osd = b; }
+    if let Some(s) = extract_str(json, "\"osd_style\"") { cfg.osd_style = OsdStyle::from_str(&s); }
     if let Some(n) = extract_num(json, "\"osd_duration_ms\"") { cfg.osd_duration_ms = (n as u32).clamp(200, 3000); }
+    if let Some(b) = extract_bool(json, "\"typo_fix\"") { cfg.typo_fix = b; }
+    if let Some(b) = extract_bool(json, "\"auto_hyphen\"") { cfg.auto_hyphen = b; }
     if let Some(b) = extract_bool(json, "\"pause_in_games\"") { cfg.pause_in_games = b; }
     if let Some(b) = extract_bool(json, "\"pause_in_passwords\"") { cfg.pause_in_passwords = b; }
     if let Some(b) = extract_bool(json, "\"auto_learn_on_undo\"") { cfg.auto_learn_on_undo = b; }

@@ -40,13 +40,18 @@ Forgot to switch your keyboard layout and typed `ghbdtn` instead of `приве�
 
 - **~1.5 MB RAM** in active background mode (~530 KB standalone daemon binary, **0% CPU** at idle).
 - **Zero dependencies for end users** — download a single native executable and run. No Rust, .NET, Python, or VC++ Redistributable required.
-- **Dynamic OS Layout Support** — reads physical keymaps directly from your OS (`ToUnicodeEx`, `UCKeyTranslate`, `XKB`). Works out of the box with **25+ built-in language models** (Latin, Cyrillic, Arabic/Hebrew/Persian RTL, Greek, Armenian, Georgian, Thai, **Korean Hangul 2-bulsik** syllable composition, and **Chinese Pinyin / Japanese Romaji** native IME handoff).
+- **Dynamic OS Layout Support** — reads physical keymaps directly from your OS (`ToUnicodeEx`, `UCKeyTranslate`, `XKB`) and hot-reloads automatically when you add a new language in OS settings. Ships with **25 compact `LYO2` language models** trained on 50,000-word frequency corpora (Latin, Cyrillic, Arabic/Hebrew/Persian RTL, Greek, Armenian, Georgian, Thai, **Korean Hangul 2-bulsik** syllable composition, and **Chinese Pinyin / Japanese Romaji** native IME handoff). Only your active OS layouts are loaded in memory.
 - **Zero-Blocker UX:**
-  - **Auto-Fix + One-Key Undo:** Press `Esc` right after an auto-switch to revert the word and automatically add it to your local `ignore.txt`.
-  - **Switch & Notify Mode:** Prefer not to alter typed text? Switch layout for the next word with only the subtle floating capsule.
+  - **Auto-Fix + `Ctrl+Z` Undo:** Press `Ctrl+Z` (or `Esc`) right after an auto-switch to revert the word, restore the layout, and automatically add it to your local `ignore.txt`.
+  - **Retroactive 1-Letter Merge:** Forgot layout on a short word like `z ghbdtn` or `f rfr` or `ш ерштл`? As soon as the next word switches, Layo fixes both (`я привет`, `а как`, `i think`).
+  - **Hyphens & Punctuation:** Handles hyphenated words (`ult-nj` → `где-то`) and punctuation boundaries (`ghbdtn!` → `привет!`, `(ghbdtn)` → `(привет)`).
+  - **Opt-in Typo Fix & Smart Auto-Hyphen (OFF by default):** Optionally enable Damerau-Levenshtein-1 slip correction (`првиет` → `привет`) and closed-class mandatory hyphenation (`где то` → `где-то`, `из за` → `из-за`, never touching loose pairs like `супер дупер`).
+  - **Compact Floating Capsule (`EN→RU` or `RU`):** Appears top-right right above the replaced word via multi-tier caret tracking (Win32 + MSAA `OBJID_CARET` for Chrome/Telegram/Discord/VS Code).
   - **Manual Hotkey (`Pause`):** Convert the last word or any highlighted phrase on demand.
   - **Smart Context Guards:** Automatically pauses in password fields, fullscreen games, and developer apps (`Code.exe`, `WindowsTerminal.exe`, `cmd.exe` default to Manual Only).
-- **Isolated On-Demand Settings UI:** The background daemon loads zero GUI frameworks. Clicking **Settings...** in the tray launches a separate short-lived process (`layo --settings`) that exits completely when closed.
+- **Isolated On-Demand Settings UI:** Click the tray icon (or launch `layo` again) to open Settings (`layo --settings`). The daemon loads zero GUI frameworks and Settings exits completely on close.
+
+> **Platform Status:** **Windows** has full native support (hooks, MSAA caret tracking, floating capsule OSD, tray, dynamic layout reload, Settings UI). **macOS** and **Linux** share the full `layo-core` engine with initial native backends under active development.
 
 ---
 

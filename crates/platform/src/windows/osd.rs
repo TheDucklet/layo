@@ -1,8 +1,9 @@
-//! Ultra-lightweight native Win32 floating OSD capsule (`EN → RU` / `RU ↩ EN`).
-//! Uses a single pre-created layered topmost non-activating click-through window
-//! rendered into a 32-bit ARGB DIB section (~14 KB, zero external GUI frameworks).
+//! Compact, DPI-aware native Win32 floating OSD capsule (`EN→RU` or `RU`),
+//! positioned cleanly top-right directly above the replaced word.
+//! Zero GUI frameworks (~10 KB ARGB DIB), 0% CPU when hidden.
 
-use crate::windows::context::{caret_screen_rect, is_system_dark_mode};
+use crate::windows::context::{active_dpi_scale, caret_screen_rect, clamp_to_monitor, is_system_dark_mode};
+use layo_core::config::OsdStyle;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -13,21 +14,20 @@ use windows_sys::Win32::Graphics::Gdi::{
     BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, CLEARTYPE_QUALITY, DIB_RGB_COLORS, DT_CENTER,
     DT_SINGLELINE, DT_VCENTER, FW_SEMIBOLD, TRANSPARENT,
 };
+use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, PeekMessageW, RegisterClassW, SetWindowPos,
     ShowWindow, TranslateMessage, UpdateLayeredWindow, HWND_TOPMOST, MSG, PM_REMOVE, SWP_NOACTIVATE,
-    SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, ULW_ALPHA, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    SWP_SHOWWINDOW, SW_HIDE, ULW_ALPHA, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
-
-const PILL_W: i32 = 96;
-const PILL_H: i32 = 28;
-const CORNER_R: f32 = 14.0;
 
 #[derive(Clone, Debug)]
 struct OsdRequest {
     label: String,
+    compact_width: i32,
+    compact_height: i32,
     duration_ms: u32,
 }
 
@@ -46,10 +46,27 @@ impl OsdController {
         Self { tx }
     }
 
-    pub fn show(&self, from_badge: &str, to_badge: &str, is_undo: bool, duration_ms: u32) {
-        let arrow = if is_undo { "↩" } else { "→" };
-        let label = format!("{} {} {}", from_badge, arrow, to_badge);
-        let _ = self.tx.send(OsdRequest { label, duration_ms });
+    pub fn show(
+        &self,
+        from_badge: &str,
+        to_badge: &str,
+        is_undo: bool,
+        style: OsdStyle,
+        duration_ms: u32,
+    ) {
+        let (label, w, h) = match style {
+            OsdStyle::Micro if !is_undo => (to_badge.to_string(), 32, 19),
+            _ => {
+                let arrow = if is_undo { "↩" } else { "→" };
+                (format!("{}{}{}", from_badge, arrow, to_badge), 56, 20)
+            }
+        };
+        let _ = self.tx.send(OsdRequest {
+            label,
+            compact_width: w,
+            compact_height: h,
+            duration_ms,
+        });
     }
 }
 
@@ -64,6 +81,9 @@ unsafe extern "system" fn osd_wnd_proc(
 
 fn osd_thread_main(rx: Receiver<OsdRequest>) {
     unsafe {
+        // Initialize STA COM once on the OSD thread so MSAA `AccessibleObjectFromWindow` always succeeds!
+        let _ = CoInitializeEx(core::ptr::null(), COINIT_APARTMENTTHREADED as u32);
+
         let hinst = GetModuleHandleW(core::ptr::null());
         let class_name: Vec<u16> = "LayoOsdCapsuleClass\0".encode_utf16().collect();
         let wc = WNDCLASSW {
@@ -87,39 +107,21 @@ fn osd_thread_main(rx: Receiver<OsdRequest>) {
             WS_POPUP,
             0,
             0,
-            PILL_W,
-            PILL_H,
+            56,
+            20,
             core::ptr::null_mut(),
             core::ptr::null_mut(),
             hinst,
             core::ptr::null(),
         );
         if hwnd.is_null() {
+            CoUninitialize();
             return;
         }
 
-        let font_name: Vec<u16> = "Segoe UI\0".encode_utf16().collect();
-        let hfont = CreateFontW(
-            -13,
-            0,
-            0,
-            0,
-            FW_SEMIBOLD as i32,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            CLEARTYPE_QUALITY as u32,
-            0,
-            font_name.as_ptr(),
-        );
-
-        let mut active: Option<(String, Instant, u32, bool)> = None;
+        let mut active: Option<(String, i32, i32, f32, Instant, u32, bool)> = None;
 
         loop {
-            // Drain any Windows messages for this hidden/layered window
             let mut msg: MSG = core::mem::zeroed();
             while PeekMessageW(&mut msg, core::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
                 TranslateMessage(&msg);
@@ -127,78 +129,105 @@ fn osd_thread_main(rx: Receiver<OsdRequest>) {
             }
 
             if active.is_none() {
-                // Sleep with 0% CPU until an OSD request arrives
                 match rx.recv() {
                     Ok(req) => {
                         let dark = is_system_dark_mode();
-                        position_near_caret(hwnd);
-                        active = Some((req.label, Instant::now(), req.duration_ms.max(400), dark));
+                        let scale = active_dpi_scale();
+                        let pw = (req.compact_width as f32 * scale).round() as i32;
+                        let ph = (req.compact_height as f32 * scale).round() as i32;
+                        position_top_right_of_word(hwnd, pw, ph);
+                        active = Some((
+                            req.label,
+                            pw,
+                            ph,
+                            scale,
+                            Instant::now(),
+                            req.duration_ms.max(350),
+                            dark,
+                        ));
                     }
                     Err(_) => break,
                 }
             } else {
-                // Check if a newer OSD request superseded the current one
                 while let Ok(req) = rx.try_recv() {
                     let dark = is_system_dark_mode();
-                    position_near_caret(hwnd);
-                    active = Some((req.label, Instant::now(), req.duration_ms.max(400), dark));
+                    let scale = active_dpi_scale();
+                    let pw = (req.compact_width as f32 * scale).round() as i32;
+                    let ph = (req.compact_height as f32 * scale).round() as i32;
+                    position_top_right_of_word(hwnd, pw, ph);
+                    active = Some((
+                        req.label,
+                        pw,
+                        ph,
+                        scale,
+                        Instant::now(),
+                        req.duration_ms.max(350),
+                        dark,
+                    ));
                 }
             }
 
-            if let Some((ref label, started, total_ms, dark)) = active {
+            if let Some((ref label, pw, ph, scale, started, total_ms, dark)) = active {
                 let elapsed = started.elapsed().as_millis() as u32;
-                let fade_in = 70u32;
-                let fade_out = 200u32;
+                let fade_in = 60u32;
+                let fade_out = 180u32;
                 if elapsed >= total_ms {
                     ShowWindow(hwnd, SW_HIDE);
                     active = None;
                     continue;
                 }
                 let alpha = if elapsed < fade_in {
-                    ((elapsed as f32 / fade_in as f32) * 240.0) as u8
+                    ((elapsed as f32 / fade_in as f32) * 238.0) as u8
                 } else if elapsed > total_ms.saturating_sub(fade_out) {
                     let rem = total_ms.saturating_sub(elapsed);
-                    ((rem as f32 / fade_out as f32) * 240.0) as u8
+                    ((rem as f32 / fade_out as f32) * 238.0) as u8
                 } else {
-                    240u8
+                    238u8
                 };
 
-                render_pill(hwnd, hfont, label, dark, alpha);
+                render_pill(hwnd, pw, ph, scale, label, dark, alpha);
                 thread::sleep(Duration::from_millis(16));
             }
         }
 
-        if !hfont.is_null() {
-            DeleteObject(hfont);
-        }
+        CoUninitialize();
     }
 }
 
-unsafe fn position_near_caret(hwnd: HWND) {
-    let (x, y) = if let Some(rc) = caret_screen_rect() {
-        ((rc.x - 8).max(8), (rc.y - PILL_H - 8).max(8))
+/// Position the micro-capsule strictly top-right right above the replaced word's caret!
+unsafe fn position_top_right_of_word(hwnd: HWND, pw: i32, ph: i32) {
+    let (raw_x, raw_y) = if let Some(rc) = caret_screen_rect() {
+        (rc.x + 4, rc.y - ph - 4)
     } else {
-        (32, 32)
+        (48, 48)
     };
+    let (x, y) = clamp_to_monitor(raw_x, raw_y, pw, ph);
     SetWindowPos(
         hwnd,
         HWND_TOPMOST,
         x,
         y,
-        PILL_W,
-        PILL_H,
-        SWP_NOACTIVATE | SWP_NOSIZE | SWP_SHOWWINDOW,
+        pw,
+        ph,
+        SWP_NOACTIVATE | SWP_SHOWWINDOW,
     );
 }
 
-/// Render an anti-aliased monochrome rounded pill with crisp centered text into a 32-bit ARGB DIB.
-unsafe fn render_pill(hwnd: HWND, hfont: *mut core::ffi::c_void, label: &str, dark: bool, global_alpha: u8) {
+unsafe fn render_pill(
+    hwnd: HWND,
+    pw: i32,
+    ph: i32,
+    scale: f32,
+    label: &str,
+    dark: bool,
+    global_alpha: u8,
+) {
     let mem_dc = CreateCompatibleDC(core::ptr::null_mut());
     let bmi = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: core::mem::size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: PILL_W,
-            biHeight: -PILL_H, // top-down DIB
+            biWidth: pw,
+            biHeight: -ph,
             biPlanes: 1,
             biBitCount: 32,
             biCompression: BI_RGB as u32,
@@ -219,43 +248,60 @@ unsafe fn render_pill(hwnd: HWND, hfont: *mut core::ffi::c_void, label: &str, da
     }
 
     let old_bm = SelectObject(mem_dc, hbm);
-    let pixels = core::slice::from_raw_parts_mut(bits as *mut u32, (PILL_W * PILL_H) as usize);
+    let pixels = core::slice::from_raw_parts_mut(bits as *mut u32, (pw * ph) as usize);
 
-    // Neutral, authentic non-AI palette matching Windows 11 / macOS Sonoma capsules
-    let (bg_r, bg_g, bg_b) = if dark { (28u8, 28u8, 32u8) } else { (252u8, 252u8, 253u8) };
-    let (bd_r, bd_g, bd_b) = if dark { (68u8, 68u8, 76u8) } else { (212u8, 212u8, 218u8) };
+    let (bg_r, bg_g, bg_b) = if dark { (24u8, 24u8, 28u8) } else { (252u8, 252u8, 253u8) };
+    let (bd_r, bd_g, bd_b) = if dark { (68u8, 68u8, 76u8) } else { (208u8, 208u8, 216u8) };
 
-    let half_w = PILL_W as f32 * 0.5;
-    let half_h = PILL_H as f32 * 0.5;
-    let inner_w = half_w - CORNER_R;
-    let inner_h = half_h - CORNER_R;
+    let half_w = pw as f32 * 0.5;
+    let half_h = ph as f32 * 0.5;
+    let radius = half_h;
+    let inner_w = half_w - radius;
+    let inner_h = half_h - radius;
 
-    for y in 0..PILL_H {
-        for x in 0..PILL_W {
+    for y in 0..ph {
+        for x in 0..pw {
             let px = (x as f32 + 0.5 - half_w).abs() - inner_w;
             let py = (y as f32 + 0.5 - half_h).abs() - inner_h;
-            let dist = (px.max(0.0).powi(2) + py.max(0.0).powi(2)).sqrt() + px.max(py).min(0.0) - CORNER_R;
+            let dist =
+                (px.max(0.0).powi(2) + py.max(0.0).powi(2)).sqrt() + px.max(py).min(0.0) - radius;
 
             if dist <= 0.5 {
                 let cov = (0.5 - dist).clamp(0.0, 1.0);
                 let a = (cov * 245.0) as u32;
-                let (r, g, b) = if dist > -1.2 {
+                let (r, g, b) = if dist > -1.1 {
                     (bd_r as u32, bd_g as u32, bd_b as u32)
                 } else {
                     (bg_r as u32, bg_g as u32, bg_b as u32)
                 };
-                // Premultiplied BGRA
                 let pr = (r * a) / 255;
                 let pg = (g * a) / 255;
                 let pb = (b * a) / 255;
-                pixels[(y * PILL_W + x) as usize] = (a << 24) | (pr << 16) | (pg << 8) | pb;
+                pixels[(y * pw + x) as usize] = (a << 24) | (pr << 16) | (pg << 8) | pb;
             } else {
-                pixels[(y * PILL_W + x) as usize] = 0;
+                pixels[(y * pw + x) as usize] = 0;
             }
         }
     }
 
-    // Draw crisp centered label via GDI
+    let font_name: Vec<u16> = "Segoe UI\0".encode_utf16().collect();
+    let font_h = -(10.5 * scale).round() as i32;
+    let hfont = CreateFontW(
+        font_h,
+        0,
+        0,
+        0,
+        FW_SEMIBOLD as i32,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        CLEARTYPE_QUALITY as u32,
+        0,
+        font_name.as_ptr(),
+    );
     let old_font = SelectObject(mem_dc, hfont);
     SetBkMode(mem_dc, TRANSPARENT as i32);
     let txt_color: u32 = if dark { 0x00F4_F4F6 } else { 0x0018_181B };
@@ -264,8 +310,8 @@ unsafe fn render_pill(hwnd: HWND, hfont: *mut core::ffi::c_void, label: &str, da
     let mut rc = RECT {
         left: 0,
         top: 0,
-        right: PILL_W,
-        bottom: PILL_H,
+        right: pw,
+        bottom: ph,
     };
     DrawTextW(
         mem_dc,
@@ -275,17 +321,16 @@ unsafe fn render_pill(hwnd: HWND, hfont: *mut core::ffi::c_void, label: &str, da
         DT_CENTER | DT_VCENTER | DT_SINGLELINE,
     );
 
-    // GDI DrawText clears alpha channel on pixels it touches; restore full opacity inside pill interior
-    for y in 2..(PILL_H - 2) {
-        for x in 4..(PILL_W - 4) {
-            let p = &mut pixels[(y * PILL_W + x) as usize];
+    for y in 2..(ph - 2) {
+        for x in 3..(pw - 3) {
+            let p = &mut pixels[(y * pw + x) as usize];
             if (*p & 0xFF00_0000) == 0 && (*p & 0x00FF_FFFF) != 0 {
                 *p |= 0xFF00_0000;
             }
         }
     }
 
-    let size = SIZE { cx: PILL_W, cy: PILL_H };
+    let size = SIZE { cx: pw, cy: ph };
     let pt_src = POINT { x: 0, y: 0 };
     let blend = BLENDFUNCTION {
         BlendOp: AC_SRC_OVER as u8,
@@ -307,6 +352,9 @@ unsafe fn render_pill(hwnd: HWND, hfont: *mut core::ffi::c_void, label: &str, da
     );
 
     SelectObject(mem_dc, old_font);
+    if !hfont.is_null() {
+        DeleteObject(hfont);
+    }
     SelectObject(mem_dc, old_bm);
     DeleteObject(hbm);
     DeleteDC(mem_dc);

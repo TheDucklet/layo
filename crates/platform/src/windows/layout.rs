@@ -1,5 +1,5 @@
 //! Dynamic Windows keyboard layout introspection via `GetKeyboardLayoutList` + `ToUnicodeEx`.
-//! Zero hardcoded keymaps: reads the exact character on every physical key directly from Windows.
+//! Supports ISO scan code `0x56` and dead-key detection (`ToUnicodeEx == -1`).
 
 use layo_core::keymap::{script_for_lang, LayoutId, LayoutMap, LayoutTable};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -29,17 +29,18 @@ pub fn query_installed_layouts() -> LayoutTable {
             let (script, is_rtl) = script_for_lang(lang_code);
             let mut lmap = LayoutMap::new(id, lang_code, script, is_rtl);
 
-            // Probe physical scan codes covering all main alphanumeric + punctuation keys (0x02..=0x35)
-            for sc in 0x02u16..=0x35u16 {
+            // Probe all main alphanumeric + punctuation keys (0x02..=0x35) plus ISO key 0x56
+            let scancodes = (0x02u16..=0x35u16).chain(core::iter::once(0x56u16));
+            for sc in scancodes {
                 let vk = MapVirtualKeyExW(sc as u32, MAPVK_VSC_TO_VK_EX, hkl);
                 if vk == 0 {
                     continue;
                 }
-                let normal = probe_key(vk, sc as u32, false, false, hkl);
-                let shifted = probe_key(vk, sc as u32, true, false, hkl);
-                let altgr = probe_key(vk, sc as u32, false, true, hkl);
-                if !normal.is_empty() || !shifted.is_empty() || !altgr.is_empty() {
-                    lmap.set_key(sc, &normal, &shifted, &altgr);
+                let (normal, is_dead) = probe_key(vk, sc as u32, false, false, hkl);
+                let (shifted, _) = probe_key(vk, sc as u32, true, false, hkl);
+                let (altgr, _) = probe_key(vk, sc as u32, false, true, hkl);
+                if !normal.is_empty() || !shifted.is_empty() || !altgr.is_empty() || is_dead {
+                    lmap.set_key_ext(sc, &normal, &shifted, &altgr, is_dead);
                 }
             }
             maps.push(lmap);
@@ -50,7 +51,8 @@ pub fn query_installed_layouts() -> LayoutTable {
 }
 
 /// Probe a single physical key without disturbing Windows' internal dead-key state (`flags = 0x04`).
-unsafe fn probe_key(vk: u32, sc: u32, shift: bool, altgr: bool, hkl: HKL) -> String {
+/// Returns `(output_string, is_dead_key)`.
+unsafe fn probe_key(vk: u32, sc: u32, shift: bool, altgr: bool, hkl: HKL) -> (String, bool) {
     let mut state = [0u8; 256];
     if shift {
         state[VK_SHIFT as usize] = 0x80;
@@ -60,16 +62,17 @@ unsafe fn probe_key(vk: u32, sc: u32, shift: bool, altgr: bool, hkl: HKL) -> Str
         state[VK_MENU as usize] = 0x80;
     }
     let mut buf = [0u16; 8];
-    // Flag 0x04 (Windows 10 1607+): do not modify keyboard dead-key state.
     let len = ToUnicodeEx(vk, sc, state.as_ptr(), buf.as_mut_ptr(), buf.len() as i32, 0x04, hkl);
+    if len == -1 {
+        return (String::new(), true);
+    }
     if len > 0 {
         let s = String::from_utf16_lossy(&buf[..len as usize]);
-        // Filter out ASCII control chars
         if s.chars().all(|c| !c.is_control()) {
-            return s;
+            return (s, false);
         }
     }
-    String::new()
+    (String::new(), false)
 }
 
 /// Query the active keyboard layout (`HKL`) of the foreground window's focused thread.

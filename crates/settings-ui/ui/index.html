@@ -305,7 +305,7 @@
     <div class="brand">
       <div class="brand-mark">L</div>
       <span class="brand-name">Layo</span>
-      <span class="brand-ver">v0.1</span>
+      <span class="brand-ver">v0.2</span>
     </div>
     <button class="nav-btn active" data-page="general">General</button>
     <button class="nav-btn" data-page="languages">Languages</button>
@@ -351,10 +351,37 @@
           </div>
           <div class="row">
             <div class="row-info">
+              <div class="row-title">Capsule Style</div>
+              <div class="row-desc">Compact badge (EN→RU) or minimal target-only pill (RU) above word</div>
+            </div>
+            <select id="osd_style">
+              <option value="compact">Compact (EN→RU)</option>
+              <option value="micro">Micro (RU)</option>
+            </select>
+          </div>
+          <div class="row">
+            <div class="row-info">
               <div class="row-title">Capsule Duration</div>
-              <div class="row-desc">How long the indicator remains visible (<span id="osd_dur_val">850</span> ms)</div>
+              <div class="row-desc">How long the indicator remains visible (<span id="osd_dur_val">750</span> ms)</div>
             </div>
             <input type="range" id="osd_duration_ms" min="350" max="2000" step="50" />
+          </div>
+        </div>
+
+        <div class="group">
+          <div class="row">
+            <div class="row-info">
+              <div class="row-title">Fix Obvious Typos (Opt-in)</div>
+              <div class="row-desc">Correct clear 1-edit slips (e.g. првиет → привет). Undo with Ctrl+Z</div>
+            </div>
+            <label class="toggle"><input type="checkbox" id="typo_fix" /><span class="toggle-track"></span></label>
+          </div>
+          <div class="row">
+            <div class="row-info">
+              <div class="row-title">Smart Auto-Hyphen (Opt-in)</div>
+              <div class="row-desc">Join mandatory particles (где то → где-то, что нибудь → что-нибудь)</div>
+            </div>
+            <label class="toggle"><input type="checkbox" id="auto_hyphen" /><span class="toggle-track"></span></label>
           </div>
         </div>
 
@@ -517,8 +544,11 @@
     document.getElementById('enabled').checked = !!c.enabled;
     document.getElementById('mode').value = c.mode || 'auto_fix';
     document.getElementById('show_osd').checked = !!c.show_osd;
-    document.getElementById('osd_duration_ms').value = c.osd_duration_ms || 850;
-    document.getElementById('osd_dur_val').textContent = c.osd_duration_ms || 850;
+    document.getElementById('osd_style').value = c.osd_style || 'compact';
+    document.getElementById('osd_duration_ms').value = c.osd_duration_ms || 750;
+    document.getElementById('osd_dur_val').textContent = c.osd_duration_ms || 750;
+    document.getElementById('typo_fix').checked = !!c.typo_fix;
+    document.getElementById('auto_hyphen').checked = !!c.auto_hyphen;
     document.getElementById('pause_in_passwords').checked = !!c.pause_in_passwords;
     document.getElementById('pause_in_games').checked = !!c.pause_in_games;
     document.getElementById('auto_learn_on_undo').checked = !!c.auto_learn_on_undo;
@@ -629,14 +659,17 @@
     state.config.enabled = document.getElementById('enabled').checked;
     state.config.mode = document.getElementById('mode').value;
     state.config.show_osd = document.getElementById('show_osd').checked;
+    state.config.osd_style = document.getElementById('osd_style').value;
     state.config.osd_duration_ms = Number(document.getElementById('osd_duration_ms').value);
+    state.config.typo_fix = document.getElementById('typo_fix').checked;
+    state.config.auto_hyphen = document.getElementById('auto_hyphen').checked;
     state.config.pause_in_passwords = document.getElementById('pause_in_passwords').checked;
     state.config.pause_in_games = document.getElementById('pause_in_games').checked;
     state.config.auto_learn_on_undo = document.getElementById('auto_learn_on_undo').checked;
     state.config.start_with_os = document.getElementById('start_with_os').checked;
     state.config.sensitivity = Number(document.getElementById('sensitivity').value);
     state.config.hotkey_convert = document.getElementById('hotkey_convert').value.trim() || 'Pause';
-    state.config.hotkey_undo = document.getElementById('hotkey_undo').value.trim() || 'Esc';
+    state.config.hotkey_undo = document.getElementById('hotkey_undo').value.trim() || 'Ctrl+Z';
     state.config.hotkey_pause = document.getElementById('hotkey_pause').value.trim() || 'Ctrl+Alt+P';
 
     window.ipc.postMessage('SAVE:' + JSON.stringify({

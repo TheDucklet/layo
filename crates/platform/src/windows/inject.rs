@@ -1,5 +1,5 @@
 //! Atomic text replacement, layout switching, CJK IME replay, and clipboard-safe selection conversion.
-//! Every synthetic `SendInput` event is tagged with `LAYO_MAGIC` so our keyboard hook ignores it.
+//! Safely releases physically held `Ctrl`/`Alt` before `VK_BACK` (prevents `Ctrl+Backspace` word wipe on Undo!).
 
 use layo_core::keymap::{LayoutId, LayoutTable};
 use std::thread;
@@ -10,15 +10,16 @@ use windows_sys::Win32::System::DataExchange::{
 };
 use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, VkKeyScanW, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
-    KEYEVENTF_UNICODE, VK_BACK, VK_CONTROL,
+    GetAsyncKeyState, SendInput, VkKeyScanW, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
+    KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VK_BACK, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_MENU,
+    VK_RCONTROL, VK_RMENU,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId, PostMessageW, GUITHREADINFO,
     WM_INPUTLANGCHANGEREQUEST,
 };
 
-/// Unique 64-bit signature placed in `KEYBDINPUT.dwExtraInfo` to prevent hook feedback loops.
+/// Unique signature placed in `KEYBDINPUT.dwExtraInfo` to prevent hook feedback loops.
 pub const LAYO_MAGIC: usize = 0x4C41_594F;
 
 const CF_UNICODETEXT: u32 = 13;
@@ -44,8 +45,18 @@ pub fn switch_layout(target: LayoutId) {
 }
 
 /// Atomically send `backspace_count` Backspaces followed by `text` (and optional `delimiter`) via Unicode `SendInput`.
+/// Releases physically held `Ctrl`/`Alt` first so `Ctrl+Z` Undo never turns `VK_BACK` into `Ctrl+Backspace`!
 pub fn replace_text(backspace_count: usize, text: &str, delimiter: Option<char>) {
-    let mut inputs: Vec<INPUT> = Vec::with_capacity((backspace_count + text.len() + 2) * 2);
+    let mut inputs: Vec<INPUT> = Vec::with_capacity((backspace_count + text.len() + 6) * 2);
+
+    // Release Ctrl/Alt modifiers if currently held (crucial when triggered by `Ctrl+Z` Undo!)
+    unsafe {
+        for &mod_vk in &[VK_LCONTROL, VK_RCONTROL, VK_CONTROL, VK_LMENU, VK_RMENU, VK_MENU] {
+            if (GetAsyncKeyState(mod_vk as i32) as u16 & 0x8000) != 0 {
+                inputs.push(vk_input(mod_vk, true));
+            }
+        }
+    }
 
     for _ in 0..backspace_count {
         inputs.push(vk_input(VK_BACK, false));
@@ -85,7 +96,6 @@ pub fn replay_ascii_to_ime(backspace_count: usize, latin_keys: &str) {
     }
     send_batch(&inputs);
 
-    // Give the OS IME ~15ms to activate after `WM_INPUTLANGCHANGEREQUEST`
     thread::sleep(Duration::from_millis(15));
 
     let mut ime_inputs: Vec<INPUT> = Vec::with_capacity(latin_keys.len() * 2);
@@ -108,7 +118,6 @@ pub fn convert_selected_text(table: &LayoutTable, current_layout: LayoutId) -> O
     let saved = read_clipboard_text();
     let seq_before = unsafe { GetClipboardSequenceNumber() };
 
-    // Send Ctrl+C tagged with LAYO_MAGIC
     let copy_seq = [
         vk_input(VK_CONTROL, false),
         vk_input(b'C' as u16, false),
@@ -117,7 +126,6 @@ pub fn convert_selected_text(table: &LayoutTable, current_layout: LayoutId) -> O
     ];
     send_batch(&copy_seq);
 
-    // Wait up to 90ms for target app to populate clipboard
     for _ in 0..9 {
         thread::sleep(Duration::from_millis(10));
         if unsafe { GetClipboardSequenceNumber() } != seq_before {

@@ -2,12 +2,14 @@
 
 pub mod filter;
 pub mod hangul;
+pub mod hyphen;
 pub mod ime;
 pub mod ngram;
+pub mod typo;
 
 use crate::buffer::KeyStroke;
 use crate::keymap::{LayoutId, LayoutMap, LayoutTable, ScriptFamily};
-use ngram::LangModel;
+use ngram::{LangModel, WordScore};
 
 /// Result of analyzing a typed keystroke sequence across all installed OS layouts.
 #[derive(Clone, Debug, PartialEq)]
@@ -101,9 +103,13 @@ pub fn detect_wrong_layout(
     }
 
     let cur_has_embedded_punct = filter::has_embedded_layout_punctuation(&cur_raw);
+    let cur_eval = eval_in_layout(&cur_raw, cur_stripped, cur_map, models, cur_has_embedded_punct);
 
-    // Score current layout (best of raw vs trailing-punct stripped)
-    let cur_score = score_in_layout(&cur_raw, cur_stripped, cur_map, models, cur_has_embedded_punct);
+    // If the current word is already a confirmed short word in the current language (e.g. `тут`, `как`, `the`, `not`)
+    // and has no embedded layout punctuation, NEVER switch it away!
+    if cur_eval.is_short_word_hit && !cur_has_embedded_punct {
+        return DetectionResult::KeepCurrent;
+    }
 
     let mut best: Option<(f32, DetectionResult)> = None;
 
@@ -121,8 +127,7 @@ pub fn detect_wrong_layout(
                     ScriptFamily::CjkRomaji => ime::segment_romaji(&latin).is_some(),
                     _ => false,
                 };
-                if is_ime_match && cur_score < 6.0 {
-                    // Make sure it isn't a valid English word when typing in EN
+                if is_ime_match && cur_eval.score < 6.0 {
                     let en_valid = models
                         .get("en")
                         .map(|m| m.has_short_word(&latin) || m.score_word(&latin) > 12.0)
@@ -151,16 +156,16 @@ pub fn detect_wrong_layout(
             continue;
         }
 
-        // Compose Hangul syllables for Korean 2-bulsik
         let alt_raw = if alt_map.script == ScriptFamily::Hangul {
             hangul::compose_jamo(&alt_raw_uncomposed)
         } else {
             alt_raw_uncomposed
         };
 
-        // Evaluate both full raw mapping (handles `l.,k.` -> `люблю`, `d[jl` -> `вход`, `f;r` -> `für`)
-        // AND prefix-without-trailing-punct (handles `ghbdtn!` -> `привет` + `!`)
-        let alt_full_all_alpha = !alt_raw.is_empty() && alt_raw.chars().all(|c| c.is_alphabetic() || c == '-' || c == '\'');
+        let alt_full_all_alpha = !alt_raw.is_empty()
+            && alt_raw
+                .chars()
+                .all(|c| c.is_alphabetic() || c == '-' || c == '\'');
 
         let (candidate_word, trailing_suffix) = if alt_full_all_alpha {
             (alt_raw.clone(), String::new())
@@ -177,33 +182,60 @@ pub fn detect_wrong_layout(
             (alt_raw.clone(), String::new())
         };
 
-        if candidate_word.chars().count() < 2 {
+        let cand_len = candidate_word.chars().count();
+        if cand_len < 2 {
             continue;
         }
 
-        // Score alternative layout
-        let mut alt_score = score_candidate(&candidate_word, alt_map, models);
+        let alt_eval = eval_candidate(&candidate_word, alt_map, models);
+
+        // STRICT SHORT-WORD GATE (prevents false positives like `тут -> nen`!):
+        // For short alphabetic words (2..=3 chars) without embedded layout punctuation:
+        // NEVER switch unless the target candidate is an EXACT known short word in `L_alt`!
+        if cand_len <= 3
+            && !cur_has_embedded_punct
+            && alt_map.script != ScriptFamily::Hangul
+            && !alt_eval.is_short_word_hit
+        {
+            continue;
+        }
+
+        // Reject short/medium target candidates containing unseen/impossible trigrams
+        // (unless current text had embedded punctuation like `k.,k.` / `f[r`)
+        if !cur_has_embedded_punct
+            && alt_map.script != ScriptFamily::Hangul
+            && cand_len <= 6
+            && !alt_eval.is_short_word_hit
+            && alt_eval.unseen_trigrams > 0
+        {
+            continue;
+        }
+
+        let mut alt_score = alt_eval.score;
 
         // Huge signal: current text had ASCII punctuation glued inside letters, while alt layout
-        // maps EVERY character cleanly to real alphabet letters!
-        if cur_has_embedded_punct && candidate_word.chars().all(|c| c.is_alphabetic()) {
+        // maps EVERY character cleanly to real alphabet letters (or hyphenated letters)!
+        if cur_has_embedded_punct
+            && candidate_word
+                .chars()
+                .all(|c| c.is_alphabetic() || c == '-')
+        {
             alt_score += 36.0;
         }
 
-        // Adaptive threshold: stricter for same-script pairs (e.g. EN <-> DE/FR) to avoid ping-pong
+        // Adaptive threshold: stricter for same-script pairs (e.g. EN <-> DE/FR)
         let base_margin = if cur_map.script == alt_map.script {
             24.0
         } else {
-            14.0
+            15.0
         };
         let threshold = base_margin / sensitivity.clamp(0.5, 1.5);
-        let diff = alt_score - cur_score;
+        let diff = alt_score - cur_eval.score;
 
-        // Alt candidate itself must look genuinely valid in target language
         let min_alt_floor = if alt_map.script == ScriptFamily::Hangul {
             10.0
         } else {
-            4.0
+            6.0
         };
 
         if diff > threshold && alt_score >= min_alt_floor {
@@ -226,25 +258,27 @@ pub fn detect_wrong_layout(
     best.map(|(_, r)| r).unwrap_or(DetectionResult::KeepCurrent)
 }
 
-fn score_in_layout(
+fn eval_in_layout(
     raw: &str,
     stripped: &str,
     layout: &LayoutMap,
     models: &ModelRegistry<'_>,
     has_embedded_punct: bool,
-) -> f32 {
+) -> WordScore {
     if has_embedded_punct {
-        // Embedded punctuation inside a word is almost never valid prose in the current layout
-        return -18.0;
+        return WordScore {
+            score: -18.0,
+            unseen_trigrams: 1,
+            total_trigrams: 1,
+            is_short_word_hit: false,
+            char_len: raw.chars().count(),
+        };
     }
     let word = if !stripped.is_empty() { stripped } else { raw };
-    score_candidate(word, layout, models)
+    eval_candidate(word, layout, models)
 }
 
-fn score_candidate(word: &str, layout: &LayoutMap, models: &ModelRegistry<'_>) -> f32 {
-    // Special structural scoring for Korean Hangul:
-    // If all characters cleanly composed into valid Hangul syllables (0xAC00..=0xD7A3),
-    // that's already a very strong structural signal, boosted further if `.lang` model exists.
+fn eval_candidate(word: &str, layout: &LayoutMap, models: &ModelRegistry<'_>) -> WordScore {
     if layout.script == ScriptFamily::Hangul {
         let total = word.chars().count();
         let hangul_syllables = word
@@ -254,17 +288,37 @@ fn score_candidate(word: &str, layout: &LayoutMap, models: &ModelRegistry<'_>) -
         if total >= 2 && hangul_syllables == total {
             let base: f32 = 22.0;
             if let Some(m) = models.get(&layout.lang_code) {
-                return base.max(m.score_word(word));
+                let mut ev = m.evaluate_word(word);
+                ev.score = ev.score.max(base);
+                ev.unseen_trigrams = 0;
+                return ev;
             }
-            return base;
+            return WordScore {
+                score: base,
+                unseen_trigrams: 0,
+                total_trigrams: total,
+                is_short_word_hit: true,
+                char_len: total,
+            };
         }
-        return -15.0;
+        return WordScore {
+            score: -15.0,
+            unseen_trigrams: 1,
+            total_trigrams: 1,
+            is_short_word_hit: false,
+            char_len: total,
+        };
     }
 
     if let Some(model) = models.get(&layout.lang_code) {
-        model.score_word(word)
+        model.evaluate_word(word)
     } else {
-        // Fallback if no `.lang` pack is loaded for this installed layout
-        -5.0
+        WordScore {
+            score: -5.0,
+            unseen_trigrams: 1,
+            total_trigrams: 1,
+            is_short_word_hit: false,
+            char_len: word.chars().count(),
+        }
     }
 }
