@@ -433,3 +433,70 @@ fn test_capslock_punctuation_and_multilang_scripts() {
     buf.clear();
     assert!(buf.is_empty());
 }
+
+#[test]
+fn test_v03_suffix_edit_guard_capslock_iphone_and_wasd_repeats() {
+    let reg = registry_for_languages(&["en", "ru"]);
+    let table = LayoutTable::new(vec![build_en_layout(), build_ru_layout()]);
+    let mut engine = Engine::new(Config::default(), table, reg);
+
+    // 1. User clicks at the end of `адм` and types suffix `ин` + Space -> MUST NOT turn into `by`!
+    engine.process_event(InputEvent::MouseClicked);
+    assert_eq!(type_word(&mut engine, "ин", 2), EngineAction::None);
+
+    // Clicking into `програ` and finishing `мма` or `ость` -> MUST NOT switch!
+    engine.process_event(InputEvent::MouseClicked);
+    assert_eq!(type_word(&mut engine, "мма", 2), EngineAction::None);
+    engine.process_event(InputEvent::MouseClicked);
+    assert_eq!(type_word(&mut engine, "ость", 2), EngineAction::None);
+
+    // YET clicking into an EMPTY chat box and typing full mistyped word `ghbdtn` STILL works!
+    engine.process_event(InputEvent::MouseClicked);
+    match type_word(&mut engine, "ghbdtn", 1) {
+        EngineAction::AutoReplace { replacement, .. } => assert_eq!(replacement, "привет"),
+        other => panic!("expected привет after clicking empty box, got {:?}", other),
+    }
+
+    // 2. Pressing Backspace into a finished word (empty buffer) or Left/Right arrows -> suffix NEVER switches!
+    engine.process_event(InputEvent::ResetContext);
+    engine.process_event(InputEvent::Backspace); // backspaced into previous word
+    assert_eq!(type_word(&mut engine, "ин", 2), EngineAction::None);
+    engine.process_event(InputEvent::CursorNavigated);
+    assert_eq!(type_word(&mut engine, "ghbdtn", 1), EngineAction::None);
+
+    // 3. Hardware-verified CapsLock fix (`пРИВЕТ` -> `Привет`), while `iPHONE` (CapsLock OFF) is 100% immune!
+    engine.process_event(InputEvent::ResetContext);
+    let ru_map = engine.layouts.by_id(2).unwrap().clone();
+    for (idx, opt_k) in ru_map.text_to_keys("привет").into_iter().enumerate() {
+        let mut k = opt_k.unwrap();
+        k.caps_lock = true;
+        k.shift = idx == 0; // accidental Shift+first-letter with CapsLock ON -> produces `пРИВЕТ`!
+        engine.process_event(InputEvent::KeyDown {
+            key: k,
+            current_layout: 2,
+            process_name: "Telegram.exe".into(),
+            is_password: false,
+            is_fullscreen_game: false,
+            timestamp_ms: 4000,
+        });
+    }
+    match engine.process_event(InputEvent::Delimiter {
+        ch: ' ',
+        current_layout: 2,
+        process_name: "Telegram.exe".into(),
+        is_password: false,
+        is_fullscreen_game: false,
+        timestamp_ms: 4050,
+    }) {
+        EngineAction::FixCapsLock { replacement, .. } => assert_eq!(replacement, "Привет"),
+        other => panic!("expected FixCapsLock -> Привет, got {:?}", other),
+    }
+
+    // Intentional `iPHONE` with CapsLock OFF -> NEVER touched!
+    engine.process_event(InputEvent::ResetContext);
+    assert_eq!(type_word(&mut engine, "iPHONE", 1), EngineAction::None);
+
+    // 4. WASD held key repeat (`wwww` + Space) -> ignored safely!
+    engine.process_event(InputEvent::ResetContext);
+    assert_eq!(type_word(&mut engine, "wwww", 1), EngineAction::None);
+}

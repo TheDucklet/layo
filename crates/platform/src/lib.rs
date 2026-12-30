@@ -88,6 +88,35 @@ pub fn signal_config_reload() {
     linux::signal_config_reload();
 }
 
+/// Detect the OS UI display language (ISO 639-1, e.g. `"ru"`, `"en"`, `"uk"`, `"de"`).
+pub fn system_ui_lang() -> &'static str {
+    #[cfg(windows)]
+    {
+        windows::system_ui_lang()
+    }
+    #[cfg(not(windows))]
+    {
+        static DETECTED: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+        DETECTED.get_or_init(|| {
+            let env_val = std::env::var("LC_ALL")
+                .or_else(|_| std::env::var("LANG"))
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            let prefix = env_val.split(&['_', '.', '-'][..]).next().unwrap_or("en");
+            match prefix {
+                "ru" => "ru",
+                "uk" => "uk",
+                "de" => "de",
+                "fr" => "fr",
+                "es" => "es",
+                "zh" => "zh",
+                "ar" => "ar",
+                _ => "en",
+            }
+        })
+    }
+}
+
 /// Toggle OS login autostart for Layo.
 pub fn set_autostart(enabled: bool) -> Result<(), String> {
     #[cfg(windows)]

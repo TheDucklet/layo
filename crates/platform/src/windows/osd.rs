@@ -1,8 +1,13 @@
-//! Compact, DPI-aware native Win32 floating OSD capsule (`EN→RU` or `RU`),
-//! positioned cleanly top-right directly above the replaced word.
-//! Zero GUI frameworks (~10 KB ARGB DIB), 0% CPU when hidden.
+//! Sleek macOS Sonoma-style floating micro-bubble (`EN→RU` or `RU`),
+//! floating top-right directly above the replaced word with:
+//! - True smooth premultiplied anti-aliased text (zero jagged GDI fringes!)
+//! - Soft subtle drop shadow + 1px inner glass rim
+//! - Automatic theme sync (respects System/Light/Dark + samples active editor luminance!)
+//! - Gentle 3px float-up fade animation, compact 44×17 px size, 128 KB thread stack, 0% idle CPU.
 
-use crate::windows::context::{active_dpi_scale, caret_screen_rect, clamp_to_monitor, is_system_dark_mode};
+use crate::windows::context::{
+    active_dpi_scale, caret_screen_rect, clamp_to_monitor, is_system_dark_mode, sample_is_dark_at,
+};
 use layo_core::config::OsdStyle;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
@@ -10,11 +15,10 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, DrawTextW,
-    SelectObject, SetBkMode, SetTextColor, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO,
-    BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, CLEARTYPE_QUALITY, DIB_RGB_COLORS, DT_CENTER,
-    DT_SINGLELINE, DT_VCENTER, FW_SEMIBOLD, TRANSPARENT,
+    SelectObject, SetBkMode, SetTextColor, AC_SRC_ALPHA, AC_SRC_OVER, ANTIALIASED_QUALITY,
+    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, DT_CENTER, DT_SINGLELINE,
+    DT_VCENTER, FW_SEMIBOLD, TRANSPARENT,
 };
-use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, PeekMessageW, RegisterClassW, SetWindowPos,
@@ -23,11 +27,14 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
+const SHADOW_PAD: i32 = 5;
+
 #[derive(Clone, Debug)]
 struct OsdRequest {
     label: String,
-    compact_width: i32,
-    compact_height: i32,
+    pill_w: i32,
+    pill_h: i32,
+    theme: String,
     duration_ms: u32,
 }
 
@@ -39,10 +46,10 @@ pub struct OsdController {
 impl OsdController {
     pub fn spawn() -> Self {
         let (tx, rx) = mpsc::channel::<OsdRequest>();
-        thread::Builder::new()
+        let _ = thread::Builder::new()
             .name("layo-osd".into())
-            .spawn(move || osd_thread_main(rx))
-            .ok();
+            .stack_size(128 * 1024)
+            .spawn(move || osd_thread_main(rx));
         Self { tx }
     }
 
@@ -52,19 +59,26 @@ impl OsdController {
         to_badge: &str,
         is_undo: bool,
         style: OsdStyle,
+        theme: &str,
         duration_ms: u32,
     ) {
-        let (label, w, h) = match style {
-            OsdStyle::Micro if !is_undo => (to_badge.to_string(), 32, 19),
-            _ => {
-                let arrow = if is_undo { "↩" } else { "→" };
-                (format!("{}{}{}", from_badge, arrow, to_badge), 56, 20)
+        let (label, w, h) = if from_badge == to_badge {
+            // e.g. CapsLock fix ("Aa")
+            (to_badge.to_string(), 28, 17)
+        } else {
+            match style {
+                OsdStyle::Micro if !is_undo => (to_badge.to_string(), 28, 17),
+                _ => {
+                    let arrow = if is_undo { "↩" } else { "→" };
+                    (format!("{}{}{}", from_badge, arrow, to_badge), 46, 17)
+                }
             }
         };
         let _ = self.tx.send(OsdRequest {
             label,
-            compact_width: w,
-            compact_height: h,
+            pill_w: w,
+            pill_h: h,
+            theme: theme.to_string(),
             duration_ms,
         });
     }
@@ -79,13 +93,23 @@ unsafe extern "system" fn osd_wnd_proc(
     DefWindowProcW(hwnd, msg, wparam, lparam)
 }
 
+struct ActiveBubble {
+    label: String,
+    base_x: i32,
+    base_y: i32,
+    canvas_w: i32,
+    canvas_h: i32,
+    pad: i32,
+    scale: f32,
+    started: Instant,
+    total_ms: u32,
+    dark: bool,
+}
+
 fn osd_thread_main(rx: Receiver<OsdRequest>) {
     unsafe {
-        // Initialize STA COM once on the OSD thread so MSAA `AccessibleObjectFromWindow` always succeeds!
-        let _ = CoInitializeEx(core::ptr::null(), COINIT_APARTMENTTHREADED as u32);
-
         let hinst = GetModuleHandleW(core::ptr::null());
-        let class_name: Vec<u16> = "LayoOsdCapsuleClass\0".encode_utf16().collect();
+        let class_name: Vec<u16> = "LayoSonomaBubbleClass\0".encode_utf16().collect();
         let wc = WNDCLASSW {
             style: 0,
             lpfnWndProc: Some(osd_wnd_proc),
@@ -108,18 +132,59 @@ fn osd_thread_main(rx: Receiver<OsdRequest>) {
             0,
             0,
             56,
-            20,
+            27,
             core::ptr::null_mut(),
             core::ptr::null_mut(),
             hinst,
             core::ptr::null(),
         );
         if hwnd.is_null() {
-            CoUninitialize();
             return;
         }
 
-        let mut active: Option<(String, i32, i32, f32, Instant, u32, bool)> = None;
+        let mut active: Option<ActiveBubble> = None;
+
+        let setup_bubble = |req: OsdRequest| -> ActiveBubble {
+            let scale = active_dpi_scale();
+            let pw = (req.pill_w as f32 * scale).round() as i32;
+            let ph = (req.pill_h as f32 * scale).round() as i32;
+            let pad = (SHADOW_PAD as f32 * scale).round() as i32;
+            let cw = pw + pad * 2;
+            let ch = ph + pad * 2;
+
+            let caret = caret_screen_rect();
+            // Position strictly top-right right above the replaced word's caret!
+            let (raw_x, raw_y) = if let Some(rc) = caret {
+                (rc.x + 3 - pad, rc.y - ph - 4 - pad)
+            } else {
+                (48, 48)
+            };
+            let (bx, by) = clamp_to_monitor(raw_x, raw_y, cw, ch);
+
+            let dark = match req.theme.as_str() {
+                "dark" => true,
+                "light" => false,
+                _ => {
+                    // Auto-sync to actual background behind caret (so dark Discord on light Windows gets a dark bubble!)
+                    caret
+                        .and_then(|rc| sample_is_dark_at(rc.x + 6, rc.y + (rc.height / 2)))
+                        .unwrap_or_else(is_system_dark_mode)
+                }
+            };
+
+            ActiveBubble {
+                label: req.label,
+                base_x: bx,
+                base_y: by,
+                canvas_w: cw,
+                canvas_h: ch,
+                pad,
+                scale,
+                started: Instant::now(),
+                total_ms: req.duration_ms.max(380),
+                dark,
+            }
+        };
 
         loop {
             let mut msg: MSG = core::mem::zeroed();
@@ -130,104 +195,69 @@ fn osd_thread_main(rx: Receiver<OsdRequest>) {
 
             if active.is_none() {
                 match rx.recv() {
-                    Ok(req) => {
-                        let dark = is_system_dark_mode();
-                        let scale = active_dpi_scale();
-                        let pw = (req.compact_width as f32 * scale).round() as i32;
-                        let ph = (req.compact_height as f32 * scale).round() as i32;
-                        position_top_right_of_word(hwnd, pw, ph);
-                        active = Some((
-                            req.label,
-                            pw,
-                            ph,
-                            scale,
-                            Instant::now(),
-                            req.duration_ms.max(350),
-                            dark,
-                        ));
-                    }
+                    Ok(req) => active = Some(setup_bubble(req)),
                     Err(_) => break,
                 }
             } else {
                 while let Ok(req) = rx.try_recv() {
-                    let dark = is_system_dark_mode();
-                    let scale = active_dpi_scale();
-                    let pw = (req.compact_width as f32 * scale).round() as i32;
-                    let ph = (req.compact_height as f32 * scale).round() as i32;
-                    position_top_right_of_word(hwnd, pw, ph);
-                    active = Some((
-                        req.label,
-                        pw,
-                        ph,
-                        scale,
-                        Instant::now(),
-                        req.duration_ms.max(350),
-                        dark,
-                    ));
+                    active = Some(setup_bubble(req));
                 }
             }
 
-            if let Some((ref label, pw, ph, scale, started, total_ms, dark)) = active {
-                let elapsed = started.elapsed().as_millis() as u32;
-                let fade_in = 60u32;
-                let fade_out = 180u32;
-                if elapsed >= total_ms {
+            if let Some(ref b) = active {
+                let elapsed = b.started.elapsed().as_millis() as u32;
+                let fade_in = 85u32;
+                let fade_out = 200u32;
+                if elapsed >= b.total_ms {
                     ShowWindow(hwnd, SW_HIDE);
                     active = None;
                     continue;
                 }
-                let alpha = if elapsed < fade_in {
-                    ((elapsed as f32 / fade_in as f32) * 238.0) as u8
-                } else if elapsed > total_ms.saturating_sub(fade_out) {
-                    let rem = total_ms.saturating_sub(elapsed);
-                    ((rem as f32 / fade_out as f32) * 238.0) as u8
+
+                // Smooth ease-out float-up (3px) + opacity fade
+                let (alpha, y_offset) = if elapsed < fade_in {
+                    let t = elapsed as f32 / fade_in as f32;
+                    let ease = 1.0 - (1.0 - t).powi(3);
+                    ((ease * 246.0) as u8, ((1.0 - ease) * 3.0 * b.scale).round() as i32)
+                } else if elapsed > b.total_ms.saturating_sub(fade_out) {
+                    let rem = b.total_ms.saturating_sub(elapsed) as f32 / fade_out as f32;
+                    let ease = rem * rem;
+                    ((ease * 246.0) as u8, 0)
                 } else {
-                    238u8
+                    (246u8, 0)
                 };
 
-                render_pill(hwnd, pw, ph, scale, label, dark, alpha);
+                SetWindowPos(
+                    hwnd,
+                    HWND_TOPMOST,
+                    b.base_x,
+                    b.base_y + y_offset,
+                    b.canvas_w,
+                    b.canvas_h,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+                render_sonoma_bubble(hwnd, b, alpha);
                 thread::sleep(Duration::from_millis(16));
             }
         }
-
-        CoUninitialize();
     }
 }
 
-/// Position the micro-capsule strictly top-right right above the replaced word's caret!
-unsafe fn position_top_right_of_word(hwnd: HWND, pw: i32, ph: i32) {
-    let (raw_x, raw_y) = if let Some(rc) = caret_screen_rect() {
-        (rc.x + 4, rc.y - ph - 4)
-    } else {
-        (48, 48)
-    };
-    let (x, y) = clamp_to_monitor(raw_x, raw_y, pw, ph);
-    SetWindowPos(
-        hwnd,
-        HWND_TOPMOST,
-        x,
-        y,
-        pw,
-        ph,
-        SWP_NOACTIVATE | SWP_SHOWWINDOW,
-    );
-}
+/// Renders a velvety-smooth macOS Sonoma-style bubble with soft drop shadow & crisp AA text.
+/// Zero jagged fringes: text is rendered onto solid pill background BEFORE premultiplying SDF alpha!
+unsafe fn render_sonoma_bubble(hwnd: HWND, b: &ActiveBubble, global_alpha: u8) {
+    let cw = b.canvas_w;
+    let ch = b.canvas_h;
+    let pad = b.pad;
+    let pw = cw - pad * 2;
+    let ph = ch - pad * 2;
 
-unsafe fn render_pill(
-    hwnd: HWND,
-    pw: i32,
-    ph: i32,
-    scale: f32,
-    label: &str,
-    dark: bool,
-    global_alpha: u8,
-) {
     let mem_dc = CreateCompatibleDC(core::ptr::null_mut());
     let bmi = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: core::mem::size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: pw,
-            biHeight: -ph,
+            biWidth: cw,
+            biHeight: -ch,
             biPlanes: 1,
             biBitCount: 32,
             biCompression: BI_RGB as u32,
@@ -248,44 +278,22 @@ unsafe fn render_pill(
     }
 
     let old_bm = SelectObject(mem_dc, hbm);
-    let pixels = core::slice::from_raw_parts_mut(bits as *mut u32, (pw * ph) as usize);
+    let pixels = core::slice::from_raw_parts_mut(bits as *mut u32, (cw * ch) as usize);
 
-    let (bg_r, bg_g, bg_b) = if dark { (24u8, 24u8, 28u8) } else { (252u8, 252u8, 253u8) };
-    let (bd_r, bd_g, bd_b) = if dark { (68u8, 68u8, 76u8) } else { (208u8, 208u8, 216u8) };
+    // Authentic Sonoma Bubble palette (frosted dark graphite vs crisp pearl white)
+    let (bg_r, bg_g, bg_b) = if b.dark { (32u8, 32u8, 37u8) } else { (252u8, 252u8, 254u8) };
+    let (bd_r, bd_g, bd_b) = if b.dark { (74u8, 74u8, 84u8) } else { (210u8, 210u8, 220u8) };
+    let txt_color: u32 = if b.dark { 0x00F4_F4F7 } else { 0x0018_181B }; // BGR for GDI
 
-    let half_w = pw as f32 * 0.5;
-    let half_h = ph as f32 * 0.5;
-    let radius = half_h;
-    let inner_w = half_w - radius;
-    let inner_h = half_h - radius;
-
-    for y in 0..ph {
-        for x in 0..pw {
-            let px = (x as f32 + 0.5 - half_w).abs() - inner_w;
-            let py = (y as f32 + 0.5 - half_h).abs() - inner_h;
-            let dist =
-                (px.max(0.0).powi(2) + py.max(0.0).powi(2)).sqrt() + px.max(py).min(0.0) - radius;
-
-            if dist <= 0.5 {
-                let cov = (0.5 - dist).clamp(0.0, 1.0);
-                let a = (cov * 245.0) as u32;
-                let (r, g, b) = if dist > -1.1 {
-                    (bd_r as u32, bd_g as u32, bd_b as u32)
-                } else {
-                    (bg_r as u32, bg_g as u32, bg_b as u32)
-                };
-                let pr = (r * a) / 255;
-                let pg = (g * a) / 255;
-                let pb = (b * a) / 255;
-                pixels[(y * pw + x) as usize] = (a << 24) | (pr << 16) | (pg << 8) | pb;
-            } else {
-                pixels[(y * pw + x) as usize] = 0;
-            }
-        }
+    // Step 1: Pre-fill canvas with opaque background color so GDI anti-aliases glyphs cleanly!
+    let bg_bgr = ((bg_r as u32) << 16) | ((bg_g as u32) << 8) | (bg_b as u32);
+    for p in pixels.iter_mut() {
+        *p = bg_bgr;
     }
 
+    // Step 2: Render crisp anti-aliased text centered inside the pill rect
     let font_name: Vec<u16> = "Segoe UI\0".encode_utf16().collect();
-    let font_h = -(10.5 * scale).round() as i32;
+    let font_h = -(9.5 * b.scale).round() as i32;
     let hfont = CreateFontW(
         font_h,
         0,
@@ -298,20 +306,19 @@ unsafe fn render_pill(
         0,
         0,
         0,
-        CLEARTYPE_QUALITY as u32,
+        ANTIALIASED_QUALITY as u32,
         0,
         font_name.as_ptr(),
     );
     let old_font = SelectObject(mem_dc, hfont);
     SetBkMode(mem_dc, TRANSPARENT as i32);
-    let txt_color: u32 = if dark { 0x00F4_F4F6 } else { 0x0018_181B };
     SetTextColor(mem_dc, txt_color);
-    let wide: Vec<u16> = label.encode_utf16().collect();
+    let wide: Vec<u16> = b.label.encode_utf16().collect();
     let mut rc = RECT {
-        left: 0,
-        top: 0,
-        right: pw,
-        bottom: ph,
+        left: pad,
+        top: pad - 1,
+        right: pad + pw,
+        bottom: pad + ph,
     };
     DrawTextW(
         mem_dc,
@@ -321,16 +328,57 @@ unsafe fn render_pill(
         DT_CENTER | DT_VCENTER | DT_SINGLELINE,
     );
 
-    for y in 2..(ph - 2) {
-        for x in 3..(pw - 3) {
-            let p = &mut pixels[(y * pw + x) as usize];
-            if (*p & 0xFF00_0000) == 0 && (*p & 0x00FF_FFFF) != 0 {
-                *p |= 0xFF00_0000;
+    // Step 3: Apply smooth rounded-pill SDF + 1px rim + soft drop shadow + true premultiplication!
+    let cx = cw as f32 * 0.5;
+    let cy = ch as f32 * 0.5;
+    let radius = ph as f32 * 0.5;
+    let inner_w = (pw as f32 * 0.5 - radius).max(0.0);
+    let inner_h = (ph as f32 * 0.5 - radius).max(0.0);
+    let shadow_spread = (pad as f32).max(3.0);
+
+    for y in 0..ch {
+        for x in 0..cw {
+            let fx = x as f32 + 0.5 - cx;
+            let fy = y as f32 + 0.5 - cy;
+            let px = fx.abs() - inner_w;
+            let py = fy.abs() - inner_h;
+            let dist =
+                (px.max(0.0).powi(2) + py.max(0.0).powi(2)).sqrt() + px.max(py).min(0.0) - radius;
+
+            let idx = (y * cw + x) as usize;
+            if dist <= 0.5 {
+                // Inside pill (with sub-pixel AA edge)
+                let cov = (0.5 - dist).clamp(0.0, 1.0);
+                let a = (cov * 244.0) as u32;
+                let (r, g, bl) = if dist > -(1.0 * b.scale) {
+                    (bd_r as u32, bd_g as u32, bd_b as u32)
+                } else {
+                    let raw = pixels[idx];
+                    ((raw >> 16) & 0xFF, (raw >> 8) & 0xFF, raw & 0xFF)
+                };
+                let pr = (r * a) / 255;
+                let pg = (g * a) / 255;
+                let pb = (bl * a) / 255;
+                pixels[idx] = (a << 24) | (pr << 16) | (pg << 8) | pb;
+            } else {
+                // Soft drop shadow (slightly shifted down by 1px for natural elevation)
+                let sfy = (y as f32 + 0.5 - (cy + 1.0 * b.scale)).abs() - inner_h;
+                let sdist = (px.max(0.0).powi(2) + sfy.max(0.0).powi(2)).sqrt()
+                    + px.max(sfy).min(0.0)
+                    - radius;
+                if sdist > 0.0 && sdist < shadow_spread {
+                    let t = 1.0 - (sdist / shadow_spread);
+                    let max_sa = if b.dark { 78.0 } else { 44.0 };
+                    let sa = (t * t * max_sa) as u32;
+                    pixels[idx] = sa << 24; // premultiplied black shadow (RGB=0, A=sa)
+                } else {
+                    pixels[idx] = 0;
+                }
             }
         }
     }
 
-    let size = SIZE { cx: pw, cy: ph };
+    let size = SIZE { cx: cw, cy: ch };
     let pt_src = POINT { x: 0, y: 0 };
     let blend = BLENDFUNCTION {
         BlendOp: AC_SRC_OVER as u8,

@@ -11,8 +11,8 @@ use windows_sys::Win32::System::DataExchange::{
 use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, SendInput, VkKeyScanW, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
-    KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VK_BACK, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_MENU,
-    VK_RCONTROL, VK_RMENU,
+    KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VK_BACK, VK_CAPITAL, VK_CONTROL, VK_LCONTROL, VK_LMENU,
+    VK_MENU, VK_RCONTROL, VK_RMENU,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId, PostMessageW, GUITHREADINFO,
@@ -84,6 +84,12 @@ pub fn replace_text(backspace_count: usize, text: &str, delimiter: Option<char>)
         }
     }
 
+    send_batch(&inputs);
+}
+
+/// Synthetically tap `VK_CAPITAL` (tagged with `LAYO_MAGIC`) to turn accidental CapsLock OFF.
+pub fn toggle_capslock() {
+    let inputs = [vk_input(VK_CAPITAL, false), vk_input(VK_CAPITAL, true)];
     send_batch(&inputs);
 }
 

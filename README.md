@@ -42,16 +42,18 @@ Forgot to switch your keyboard layout and typed `ghbdtn` instead of `приве�
 - **Zero dependencies for end users** — download a single native executable and run. No Rust, .NET, Python, or VC++ Redistributable required.
 - **Dynamic OS Layout Support** — reads physical keymaps directly from your OS (`ToUnicodeEx`, `UCKeyTranslate`, `XKB`) and hot-reloads automatically when you add a new language in OS settings. Ships with **25 compact `LYO2` language models** trained on 50,000-word frequency corpora (Latin, Cyrillic, Arabic/Hebrew/Persian RTL, Greek, Armenian, Georgian, Thai, **Korean Hangul 2-bulsik** syllable composition, and **Chinese Pinyin / Japanese Romaji** native IME handoff). Only your active OS layouts are loaded in memory.
 - **Zero-Blocker UX:**
-  - **Auto-Fix + `Ctrl+Z` Undo:** Press `Ctrl+Z` (or `Esc`) right after an auto-switch to revert the word, restore the layout, and automatically add it to your local `ignore.txt`.
+  - **Auto-Fix + `Ctrl+Z` / `Cmd+Z` Undo:** Press `Ctrl+Z` (macOS: `Cmd+Z`) right after an auto-switch to revert the word, restore the layout, and automatically add it to your local `ignore.txt`.
   - **Retroactive 1-Letter Merge:** Forgot layout on a short word like `z ghbdtn` or `f rfr` or `ш ерштл`? As soon as the next word switches, Layo fixes both (`я привет`, `а как`, `i think`).
+  - **Mid-Word / Suffix Edit Guard:** Go back to fix the ending of a word (`адм` + `ин`, `красив` + `ая`) via mouse, arrows, or Backspace — Layo never corrupts the ending.
+  - **Hardware-Verified CapsLock Fix:** Accidentally left CapsLock ON and typed `пРИВЕТ` or `hELLO`? Layo fixes it to `Привет` / `Hello` and turns CapsLock OFF — while intentional mixed-case words like `iPHONE` / `iOS` / `eBay` are 100% untouched.
   - **Hyphens & Punctuation:** Handles hyphenated words (`ult-nj` → `где-то`) and punctuation boundaries (`ghbdtn!` → `привет!`, `(ghbdtn)` → `(привет)`).
   - **Opt-in Typo Fix & Smart Auto-Hyphen (OFF by default):** Optionally enable Damerau-Levenshtein-1 slip correction (`првиет` → `привет`) and closed-class mandatory hyphenation (`где то` → `где-то`, `из за` → `из-за`, never touching loose pairs like `супер дупер`).
-  - **Compact Floating Capsule (`EN→RU` or `RU`):** Appears top-right right above the replaced word via multi-tier caret tracking (Win32 + MSAA `OBJID_CARET` for Chrome/Telegram/Discord/VS Code).
-  - **Manual Hotkey (`Pause`):** Convert the last word or any highlighted phrase on demand.
-  - **Smart Context Guards:** Automatically pauses in password fields, fullscreen games, and developer apps (`Code.exe`, `WindowsTerminal.exe`, `cmd.exe` default to Manual Only).
-- **Isolated On-Demand Settings UI:** Click the tray icon (or launch `layo` again) to open Settings (`layo --settings`). The daemon loads zero GUI frameworks and Settings exits completely on close.
+  - **Sonoma-Style Micro-Bubble (`EN→RU` or `RU`):** Compact `46×17 px` bubble with soft shadow floating top-right above the replaced word, auto-matching the dark/light background behind your cursor.
+  - **Manual Hotkey (`Ctrl+Shift+Space` or `Pause`):** Convert the last word or any highlighted phrase on demand — works on every laptop without a Pause key.
+  - **4-Signal Gaming & Context Guard:** Automatically pauses (with zero popups!) in exclusive fullscreen, borderless fullscreen, hidden-cursor 3D games, Steam/Epic/Riot/Roblox/Battle.net paths, WASD hold-repeats, password fields, and developer apps (`Code.exe`, `WindowsTerminal.exe`, `cmd.exe`).
+- **Localized On-Demand Settings UI:** Automatically matches your OS display language (EN / RU / UK / DE / ES / FR / ZH / AR) with System/Light/Dark theme, instant auto-save, shortcut recorder, and live phrase Test Lab. Click the tray icon (or launch `layo` again) to open; exits completely on close so the daemon retains **0 bytes** of GUI memory.
 
-> **Platform Status:** **Windows** has full native support (hooks, MSAA caret tracking, floating capsule OSD, tray, dynamic layout reload, Settings UI). **macOS** and **Linux** share the full `layo-core` engine with initial native backends under active development.
+> **Platform Support:** **Windows** (`WH_KEYBOARD_LL` + lazy MSAA caret + Sonoma Bubble OSD + High-DPI tray + Settings UI), **macOS** (`CGEventTap` + Carbon `TIS`/`UCKeyTranslate` + `Cmd+Z` + `IsSecureEventInputEnabled`), and **Linux X11** (`XRecord` + `XKB` + `XTest` + `Ctrl+Z`). *(Wayland blocks global keystroke sniffing by design; use XWayland/X11.)*
 
 ---
 

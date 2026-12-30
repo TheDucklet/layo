@@ -1,30 +1,37 @@
-//! `layo-settings-ui` — On-demand native Settings UI process for Layo.
-//! Spawned ONLY when the user opens Settings (`layo --settings`) and exits completely
-//! when closed so the background daemon keeps 0 bytes of WebView overhead.
+//! `layo-settings-ui` — On-demand localized native Settings UI process for Layo v0.3.
+//! Features:
+//! - Crisp embedded 32×32 window & taskbar icon (`tao::window::Icon`)
+//! - Native Windows 11 Dark Titlebar sync (`DWMWA_USE_IMMERSIVE_DARK_MODE`)
+//! - Auto-detected OS display language + live switcher
+//! - Instant auto-save + live hot-reload signal to daemon
+//! - Real full-engine Phrase Test Lab (`z ghbdtn`, `ghbdtn!`, `тут`, `где то`, `првиет`, `супер дупер`)
 
 use layo_core::config::{Config, OsdStyle};
-use layo_core::detector::{detect_wrong_layout, DetectionResult};
+use layo_core::engine::{Engine, EngineAction, InputEvent};
 use layo_core::keymap::LayoutTable;
 use layo_core::packs::{registry_all, ALL_PACKS};
 use layo_core::rules::{AppRule, RuleStore, SwitchMode};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
-use tao::window::WindowBuilder;
+use tao::window::{Icon, WindowBuilder};
 use wry::{WebContext, WebViewBuilder};
 
 const HTML_UI: &str = include_str!("../ui/index.html");
+const WINDOW_ICON_RGBA: &[u8] = include_bytes!("../../../assets/layo_32.rgba");
 
 enum UserEvent {
     EvalScript(String),
+    ApplyTheme(String),
 }
 
-/// Launch the Settings window, persist edits to `config.toml`/`ignore.txt`,
-/// call `on_saved()` to hot-reload the running daemon, and exit cleanly on close.
 pub fn run_settings_window<F>(
     config: Config,
     layouts: LayoutTable,
+    system_ui_lang: &str,
+    fixed_count: u32,
     on_saved: F,
 ) -> Result<(), String>
 where
@@ -33,17 +40,23 @@ where
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
 
+    let win_icon = Icon::from_rgba(WINDOW_ICON_RGBA.to_vec(), 32, 32).ok();
+
     let window = WindowBuilder::new()
-        .with_title("Layo Settings")
-        .with_inner_size(LogicalSize::new(760.0, 520.0))
+        .with_title("Layo")
+        .with_window_icon(win_icon)
+        .with_inner_size(LogicalSize::new(760.0, 540.0))
         .with_min_inner_size(LogicalSize::new(620.0, 440.0))
         .build(&event_loop)
         .map_err(|e| e.to_string())?;
 
-    let init_json = build_init_json(&config, &layouts);
-    let layouts_for_test = layouts.clone();
+    apply_native_titlebar_theme(&window, &config.theme);
 
-    // Always store WebView2 user data in a writable per-user directory (never next to layo.exe!)
+    let live_cfg = Arc::new(Mutex::new(config.clone()));
+    let init_json = build_init_json(&config, &layouts, system_ui_lang, fixed_count);
+    let layouts_for_test = layouts.clone();
+    let cfg_for_ipc = live_cfg.clone();
+
     let web_data_dir = webview_data_dir();
     let _ = std::fs::create_dir_all(&web_data_dir);
     let mut web_ctx = WebContext::new(Some(web_data_dir));
@@ -55,15 +68,17 @@ where
             if body == "INIT" {
                 let script = format!("window.__hydrate({});", init_json);
                 let _ = proxy.send_event(UserEvent::EvalScript(script));
-            } else if let Some(word) = body.strip_prefix("TEST:") {
-                let result = run_test_word(word, &layouts_for_test);
-                let script = format!(
-                    "window.__onTestResult({});",
-                    json_escape(&result)
-                );
+            } else if let Some(phrase) = body.strip_prefix("TEST:") {
+                let cfg_snap = cfg_for_ipc.lock().map(|g| g.clone()).unwrap_or_default();
+                let result = run_test_phrase(phrase, &layouts_for_test, cfg_snap);
+                let script = format!("window.__onTestResult({});", json_escape(&result));
                 let _ = proxy.send_event(UserEvent::EvalScript(script));
             } else if let Some(payload) = body.strip_prefix("SAVE:") {
                 if let Some((new_cfg, ignores)) = parse_save_payload(payload) {
+                    let theme_str = new_cfg.theme.clone();
+                    if let Ok(mut guard) = cfg_for_ipc.lock() {
+                        *guard = new_cfg.clone();
+                    }
                     let _ = new_cfg.save_to_path(&Config::config_path());
                     let mut rs = RuleStore::default();
                     for w in ignores {
@@ -74,8 +89,18 @@ where
                         let _ = std::fs::create_dir_all(p);
                     }
                     let _ = std::fs::write(&ign_path, rs.save_ignore_text());
+                    let _ = proxy.send_event(UserEvent::ApplyTheme(theme_str));
                     on_saved();
                 }
+            } else if body == "RESET" {
+                let def = Config::default();
+                let theme_str = def.theme.clone();
+                if let Ok(mut guard) = cfg_for_ipc.lock() {
+                    *guard = def.clone();
+                }
+                let _ = def.save_to_path(&Config::config_path());
+                let _ = proxy.send_event(UserEvent::ApplyTheme(theme_str));
+                on_saved();
             }
         })
         .build(&window)
@@ -86,6 +111,9 @@ where
         match event {
             Event::UserEvent(UserEvent::EvalScript(js)) => {
                 let _ = webview.evaluate_script(&js);
+            }
+            Event::UserEvent(UserEvent::ApplyTheme(theme)) => {
+                apply_native_titlebar_theme(&window, &theme);
             }
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
@@ -98,49 +126,188 @@ where
     });
 }
 
-fn run_test_word(word: &str, table: &LayoutTable) -> String {
+#[cfg(windows)]
+fn apply_native_titlebar_theme(window: &tao::window::Window, theme: &str) {
+    use tao::platform::windows::WindowExtWindows;
+    use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY_CURRENT_USER, KEY_READ,
+    };
+
+    let dark: i32 = match theme {
+        "dark" => 1,
+        "light" => 0,
+        _ => unsafe {
+            let subkey: Vec<u16> =
+                "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize\0"
+                    .encode_utf16()
+                    .collect();
+            let valname: Vec<u16> = "AppsUseLightTheme\0".encode_utf16().collect();
+            let mut hkey = core::ptr::null_mut();
+            let mut is_dark = 1i32;
+            if RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_READ, &mut hkey) == 0 {
+                let mut data: u32 = 1;
+                let mut size = core::mem::size_of::<u32>() as u32;
+                if RegQueryValueExW(
+                    hkey,
+                    valname.as_ptr(),
+                    core::ptr::null(),
+                    core::ptr::null_mut(),
+                    &mut data as *mut u32 as *mut u8,
+                    &mut size,
+                ) == 0
+                {
+                    is_dark = if data == 0 { 1 } else { 0 };
+                }
+                RegCloseKey(hkey);
+            }
+            is_dark
+        },
+    };
+
+    unsafe {
+        let hwnd = window.hwnd() as *mut core::ffi::c_void;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+            &dark as *const i32 as *const core::ffi::c_void,
+            core::mem::size_of::<i32>() as u32,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+fn apply_native_titlebar_theme(_window: &tao::window::Window, _theme: &str) {}
+
+/// Full-engine Phrase Test Lab: simulates typing the entire phrase through the real `Engine`
+/// with the user's live config (1-letter merge, hyphens, punctuation, opt-in typos & auto-hyphen!).
+fn run_test_phrase(phrase: &str, table: &LayoutTable, mut cfg: Config) -> String {
+    cfg.enabled = true;
+    cfg.mode = SwitchMode::AutoFix;
+
     let models = registry_all();
     let Some(src) = table
         .layouts
         .iter()
-        .max_by_key(|l| l.text_to_keys(word).iter().flatten().count())
+        .max_by_key(|l| l.text_to_keys(phrase).iter().flatten().count())
+        .cloned()
     else {
         return "No OS keyboard layouts detected.".into();
     };
-    let keys: Vec<_> = src.text_to_keys(word).into_iter().flatten().collect();
-    if keys.is_empty() {
-        return format!("Could not map \"{}\" on installed OS layouts.", word);
+
+    let mut engine = Engine::new(cfg, table.clone(), models);
+    let mut cur_layout = src.id;
+    let mut output = String::new();
+    let mut events_log: Vec<String> = Vec::new();
+    let mut ts = 1000u64;
+
+    let mut chars_with_space: Vec<char> = phrase.chars().collect();
+    if !chars_with_space.ends_with(&[' ']) && !chars_with_space.ends_with(&['!']) && !chars_with_space.ends_with(&['?']) {
+        chars_with_space.push(' ');
     }
-    match detect_wrong_layout(&keys, src.id, table, &models, 1.0) {
-        DetectionResult::KeepCurrent => {
-            format!("\"{}\"  ->  Keep current [{}]", word, src.badge)
+
+    for ch in chars_with_space {
+        ts += 25;
+        if ch == ' ' {
+            let act = engine.process_event(InputEvent::Delimiter {
+                ch: ' ',
+                current_layout: cur_layout,
+                process_name: "TestLab".into(),
+                is_password: false,
+                is_fullscreen_game: false,
+                timestamp_ms: ts,
+            });
+            apply_test_action(&mut output, &mut cur_layout, &mut events_log, act, Some(' '));
+        } else {
+            let cur_map = table.by_id(cur_layout).unwrap_or(&src);
+            if let Some(Some(ks)) = cur_map.text_to_keys(&ch.to_string()).into_iter().next() {
+                let act = engine.process_event(InputEvent::KeyDown {
+                    key: ks,
+                    current_layout: cur_layout,
+                    process_name: "TestLab".into(),
+                    is_password: false,
+                    is_fullscreen_game: false,
+                    timestamp_ms: ts,
+                });
+                if act == EngineAction::None {
+                    output.push(ch);
+                } else {
+                    apply_test_action(&mut output, &mut cur_layout, &mut events_log, act, None);
+                }
+            } else {
+                output.push(ch);
+            }
         }
-        DetectionResult::SwitchLayout {
-            target_badge,
+    }
+
+    let final_txt = output.trim_end();
+    if events_log.is_empty() {
+        format!("\"{}\"  →  unchanged [{}]", final_txt, src.badge)
+    } else {
+        format!("\"{}\"  ({})", final_txt, events_log.join(", "))
+    }
+}
+
+fn apply_test_action(
+    output: &mut String,
+    cur_layout: &mut u64,
+    log: &mut Vec<String>,
+    act: EngineAction,
+    fallback_delim: Option<char>,
+) {
+    match act {
+        EngineAction::None => {
+            if let Some(d) = fallback_delim {
+                output.push(d);
+            }
+        }
+        EngineAction::AutoReplace {
+            target_layout,
+            backspace_count,
             replacement,
-            trailing_suffix,
-            confidence,
+            delimiter,
+            from_badge,
+            to_badge,
             ..
         } => {
-            format!(
-                "\"{}\"  ->  \"{}\"  [{} -> {}, margin: +{:.1}]",
-                word,
-                format!("{}{}", replacement, trailing_suffix),
-                src.badge,
-                target_badge,
-                confidence
-            )
+            for _ in 0..backspace_count {
+                output.pop();
+            }
+            output.push_str(&replacement);
+            if let Some(d) = delimiter {
+                output.push(d);
+            }
+            *cur_layout = target_layout;
+            if from_badge != to_badge {
+                log.push(format!("{}→{}", from_badge, to_badge));
+            } else {
+                log.push("fixed".into());
+            }
         }
-        DetectionResult::ImeHandoff {
-            target_badge,
+        EngineAction::FixCapsLock {
+            backspace_count,
+            replacement,
+            delimiter,
+            ..
+        } => {
+            for _ in 0..backspace_count {
+                output.pop();
+            }
+            output.push_str(&replacement);
+            if let Some(d) = delimiter {
+                output.push(d);
+            }
+            log.push("CapsLock→Aa".into());
+        }
+        EngineAction::ImeReplay {
+            to_badge,
             latin_keys,
+            from_badge,
             ..
         } => {
-            format!(
-                "\"{}\"  ->  IME handoff \"{}\"  [{} -> {}]",
-                word, latin_keys, src.badge, target_badge
-            )
+            log.push(format!("IME {}→{}: {}", from_badge, to_badge, latin_keys));
         }
+        _ => {}
     }
 }
 
@@ -161,7 +328,12 @@ fn json_escape(s: &str) -> String {
     out
 }
 
-fn build_init_json(cfg: &Config, layouts: &LayoutTable) -> String {
+fn build_init_json(
+    cfg: &Config,
+    layouts: &LayoutTable,
+    sys_lang: &str,
+    fixed_count: u32,
+) -> String {
     let mut rules_json = String::from("[");
     for (i, r) in cfg.app_rules.iter().enumerate() {
         if i > 0 {
@@ -208,13 +380,18 @@ fn build_init_json(cfg: &Config, layouts: &LayoutTable) -> String {
     ign_json.push(']');
 
     format!(
-        "{{\"config\":{{\"enabled\":{},\"mode\":{},\"sensitivity\":{:.2},\"show_osd\":{},\"osd_style\":{},\"osd_duration_ms\":{},\"typo_fix\":{},\"auto_hyphen\":{},\"pause_in_games\":{},\"pause_in_passwords\":{},\"auto_learn_on_undo\":{},\"start_with_os\":{},\"hotkey_convert\":{},\"hotkey_undo\":{},\"hotkey_pause\":{},\"app_rules\":{}}},\"layouts\":{},\"ignore_words\":{}}}",
+        "{{\"system_lang\":{},\"fixed_count\":{},\"config\":{{\"enabled\":{},\"mode\":{},\"ui_lang\":{},\"theme\":{},\"sensitivity\":{:.2},\"show_osd\":{},\"osd_style\":{},\"osd_duration_ms\":{},\"caps_lock_fix\":{},\"typo_fix\":{},\"auto_hyphen\":{},\"pause_in_games\":{},\"pause_in_passwords\":{},\"auto_learn_on_undo\":{},\"start_with_os\":{},\"hotkey_convert\":{},\"hotkey_undo\":{},\"hotkey_pause\":{},\"app_rules\":{}}},\"layouts\":{},\"ignore_words\":{}}}",
+        json_escape(sys_lang),
+        fixed_count,
         cfg.enabled,
         json_escape(cfg.mode.as_str()),
+        json_escape(&cfg.ui_lang),
+        json_escape(&cfg.theme),
         cfg.sensitivity,
         cfg.show_osd,
         json_escape(cfg.osd_style.as_str()),
         cfg.osd_duration_ms,
+        cfg.caps_lock_fix,
         cfg.typo_fix,
         cfg.auto_hyphen,
         cfg.pause_in_games,
@@ -240,16 +417,18 @@ fn webview_data_dir() -> PathBuf {
     Config::config_dir().join("webview")
 }
 
-/// Minimal zero-dependency parser for the controlled JSON payload emitted by `index.html`.
 fn parse_save_payload(json: &str) -> Option<(Config, Vec<String>)> {
     let mut cfg = Config::default();
 
     if let Some(b) = extract_bool(json, "\"enabled\"") { cfg.enabled = b; }
     if let Some(s) = extract_str(json, "\"mode\"") { cfg.mode = SwitchMode::from_str(&s); }
+    if let Some(s) = extract_str(json, "\"ui_lang\"") { cfg.ui_lang = s; }
+    if let Some(s) = extract_str(json, "\"theme\"") { cfg.theme = s; }
     if let Some(f) = extract_num(json, "\"sensitivity\"") { cfg.sensitivity = (f as f32).clamp(0.5, 1.5); }
     if let Some(b) = extract_bool(json, "\"show_osd\"") { cfg.show_osd = b; }
     if let Some(s) = extract_str(json, "\"osd_style\"") { cfg.osd_style = OsdStyle::from_str(&s); }
     if let Some(n) = extract_num(json, "\"osd_duration_ms\"") { cfg.osd_duration_ms = (n as u32).clamp(200, 3000); }
+    if let Some(b) = extract_bool(json, "\"caps_lock_fix\"") { cfg.caps_lock_fix = b; }
     if let Some(b) = extract_bool(json, "\"typo_fix\"") { cfg.typo_fix = b; }
     if let Some(b) = extract_bool(json, "\"auto_hyphen\"") { cfg.auto_hyphen = b; }
     if let Some(b) = extract_bool(json, "\"pause_in_games\"") { cfg.pause_in_games = b; }
@@ -260,7 +439,6 @@ fn parse_save_payload(json: &str) -> Option<(Config, Vec<String>)> {
     if let Some(s) = extract_str(json, "\"hotkey_undo\"") { cfg.hotkey_undo = s; }
     if let Some(s) = extract_str(json, "\"hotkey_pause\"") { cfg.hotkey_pause = s; }
 
-    // Parse app_rules array
     if let Some(arr) = extract_bracket_slice(json, "\"app_rules\"") {
         let mut rules = Vec::new();
         let mut cursor = arr;
@@ -282,7 +460,6 @@ fn parse_save_payload(json: &str) -> Option<(Config, Vec<String>)> {
         cfg.app_rules = rules;
     }
 
-    // Parse ignore_words array
     let mut ignores = Vec::new();
     if let Some(arr) = extract_bracket_slice(json, "\"ignore_words\"") {
         let mut in_str = false;
@@ -322,60 +499,37 @@ fn extract_after<'a>(json: &'a str, key: &str) -> Option<&'a str> {
 
 fn extract_bool(json: &str, key: &str) -> Option<bool> {
     let v = extract_after(json, key)?;
-    if v.starts_with("true") {
-        Some(true)
-    } else if v.starts_with("false") {
-        Some(false)
-    } else {
-        None
-    }
+    if v.starts_with("true") { Some(true) } else if v.starts_with("false") { Some(false) } else { None }
 }
 
 fn extract_num(json: &str, key: &str) -> Option<f64> {
     let v = extract_after(json, key)?;
-    let end = v
-        .find(|c: char| !c.is_ascii_digit() && c != '.' && c != '-')
-        .unwrap_or(v.len());
+    let end = v.find(|c: char| !c.is_ascii_digit() && c != '.' && c != '-').unwrap_or(v.len());
     v[..end].parse::<f64>().ok()
 }
 
 fn extract_str(json: &str, key: &str) -> Option<String> {
     let v = extract_after(json, key)?;
-    if !v.starts_with('"') {
-        return None;
-    }
+    if !v.starts_with('"') { return None; }
     let mut out = String::new();
     let mut escaped = false;
     for ch in v[1..].chars() {
-        if escaped {
-            out.push(ch);
-            escaped = false;
-        } else if ch == '\\' {
-            escaped = true;
-        } else if ch == '"' {
-            return Some(out);
-        } else {
-            out.push(ch);
-        }
+        if escaped { out.push(ch); escaped = false; }
+        else if ch == '\\' { escaped = true; }
+        else if ch == '"' { return Some(out); }
+        else { out.push(ch); }
     }
     None
 }
 
 fn extract_bracket_slice<'a>(json: &'a str, key: &str) -> Option<&'a str> {
     let v = extract_after(json, key)?;
-    if !v.starts_with('[') {
-        return None;
-    }
+    if !v.starts_with('[') { return None; }
     let mut depth = 0i32;
     for (i, ch) in v.char_indices() {
         match ch {
             '[' => depth += 1,
-            ']' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(&v[1..i]);
-                }
-            }
+            ']' => { depth -= 1; if depth == 0 { return Some(&v[1..i]); } }
             _ => {}
         }
     }

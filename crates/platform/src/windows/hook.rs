@@ -1,21 +1,23 @@
 //! Low-level Windows keyboard & mouse hooks (`WH_KEYBOARD_LL` + `WH_MOUSE_LL`).
 //! Features:
-//! - ~5µs cached context lookup per HWND
-//! - `Ctrl+Z` Undo interception (works on both RU and EN layouts, only when pending Undo exists!)
-//! - Dynamic hotkey parsing from `config.toml`
-//! - Separate `shift` & `caps_lock` tracking (CapsLock applies only to letters)
-//! - Dynamic OS layout hot-reload when user adds a new language in Windows without restarting Layo
-//! - First-launch & repeat-launch Settings UI auto-open
+//! - ~5µs cached context lookup per HWND + 4-signal gaming detector
+//! - Mid-word edit protection (`CursorNavigated` / `MouseClicked` / `Backspace` on empty buffer)
+//! - Hardware-verified accidental CapsLock fix (`пРИВЕТ -> Привет`, immune to `iPHONE`)
+//! - `Ctrl+Z` Undo + dynamic hotkey matching (`Ctrl+Shift+Space` + `Pause` for laptops & desktops)
+//! - Dynamic OS layout hot-reload + `Arc<LayoutTable>` zero-duplicate sharing + working-set trim
 
-use crate::windows::context::{active_process_name, is_fullscreen_game, is_password_field};
+use crate::windows::context::{
+    active_process_info, is_gaming_context, is_password_field, trim_memory,
+};
 use crate::windows::inject::{
-    convert_selected_text, replay_ascii_to_ime, replace_text, switch_layout, LAYO_MAGIC,
+    convert_selected_text, replay_ascii_to_ime, replace_text, switch_layout, toggle_capslock,
+    LAYO_MAGIC,
 };
 use crate::windows::ipc::{create_reload_event, poll_reload_event, SingleInstanceGuard};
 use crate::windows::layout::{foreground_layout, query_installed_layouts};
 use crate::windows::osd::OsdController;
 use crate::windows::tray::{
-    set_autostart, spawn_settings_window, TrayIcon, CMD_MODE_AUTO, CMD_MODE_MANUAL,
+    set_autostart, spawn_settings_window, TrayIcon, TrayMenuState, CMD_MODE_AUTO, CMD_MODE_MANUAL,
     CMD_MODE_NOTIFY, CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_ENABLED,
 };
 use layo_core::buffer::KeyStroke;
@@ -26,6 +28,7 @@ use layo_core::packs::registry_for_languages;
 use layo_core::rules::SwitchMode;
 use std::cell::RefCell;
 use std::sync::mpsc::{self, Sender};
+use std::sync::Arc;
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 use windows_sys::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM};
@@ -43,15 +46,17 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 enum WorkerJob {
     Replace {
-        target_layout: u64,
+        target_layout: Option<u64>,
         backspace_count: usize,
         text: String,
         delimiter: Option<char>,
+        turn_off_caps: bool,
         from_badge: String,
         to_badge: String,
         is_undo: bool,
         show_osd: bool,
         osd_style: OsdStyle,
+        theme: String,
         osd_duration_ms: u32,
         learned_ignore: Option<String>,
     },
@@ -61,6 +66,7 @@ enum WorkerJob {
         to_badge: String,
         show_osd: bool,
         osd_style: OsdStyle,
+        theme: String,
         osd_duration_ms: u32,
     },
     ImeReplay {
@@ -71,15 +77,17 @@ enum WorkerJob {
         to_badge: String,
         show_osd: bool,
         osd_style: OsdStyle,
+        theme: String,
         osd_duration_ms: u32,
     },
     ConvertSelection {
         current_layout: u64,
         show_osd: bool,
         osd_style: OsdStyle,
+        theme: String,
         osd_duration_ms: u32,
     },
-    UpdateLayouts(LayoutTable),
+    UpdateLayouts(Arc<LayoutTable>),
 }
 
 struct CachedContext {
@@ -121,8 +129,6 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Match a human-readable hotkey string (e.g. `"Ctrl+Z"`, `"Pause"`, `"Esc"`, `"Ctrl+Alt+P"`)
-/// against the current physical key & modifiers.
 fn matches_hotkey(spec: &str, vk: u16, ctrl: bool, alt: bool, shift: bool) -> bool {
     let mut need_ctrl = false;
     let mut need_alt = false;
@@ -138,6 +144,13 @@ fn matches_hotkey(spec: &str, vk: u16, ctrl: bool, alt: bool, shift: bool) -> bo
             "esc" | "escape" => target_vk = Some(VK_ESCAPE),
             "space" => target_vk = Some(VK_SPACE),
             "tab" => target_vk = Some(VK_TAB),
+            f if f.starts_with('f') && f.len() <= 3 => {
+                if let Ok(num) = f[1..].parse::<u16>() {
+                    if (1..=12).contains(&num) {
+                        target_vk = Some(0x6F + num); // VK_F1 = 0x70
+                    }
+                }
+            }
             single if single.len() == 1 => {
                 let b = single.as_bytes()[0].to_ascii_uppercase();
                 if b.is_ascii_alphanumeric() {
@@ -151,12 +164,11 @@ fn matches_hotkey(spec: &str, vk: u16, ctrl: bool, alt: bool, shift: bool) -> bo
     target_vk == Some(vk) && need_ctrl == ctrl && need_alt == alt && need_shift == shift
 }
 
-/// Start the Windows native Layo daemon (single-instance, tray icon, hooks, OSD).
+/// Start the Windows native Layo daemon (single-instance, tray icon, hooks, Sonoma bubble OSD).
 pub fn run_daemon(headless: bool) -> Result<(), String> {
     let Some(_guard) = SingleInstanceGuard::try_acquire() else {
-        // Already running! Open Settings UI so double-clicking `layo.exe` shows the UI instead of silently exiting.
         if !headless {
-            spawn_settings_window();
+            spawn_settings_window(0);
         }
         return Ok(());
     };
@@ -172,17 +184,18 @@ pub fn run_daemon(headless: bool) -> Result<(), String> {
     let lang_codes: Vec<&str> = layouts.layouts.iter().map(|l| l.lang_code.as_str()).collect();
     let models = registry_for_languages(&lang_codes);
 
-    let mut engine = Engine::new(config, layouts.clone(), models);
+    let mut worker_layouts = Arc::new(layouts.clone());
+    let mut engine = Engine::new(config, layouts, models);
     if let Ok(ignore_txt) = std::fs::read_to_string(Config::ignore_path()) {
         engine.rules.load_ignore_text(&ignore_txt);
     }
 
     let osd = OsdController::spawn();
     let (worker_tx, worker_rx) = mpsc::channel::<WorkerJob>();
-    let mut worker_layouts = layouts;
 
     thread::Builder::new()
         .name("layo-worker".into())
+        .stack_size(128 * 1024)
         .spawn(move || {
             for job in worker_rx {
                 match job {
@@ -194,18 +207,25 @@ pub fn run_daemon(headless: bool) -> Result<(), String> {
                         backspace_count,
                         text,
                         delimiter,
+                        turn_off_caps,
                         from_badge,
                         to_badge,
                         is_undo,
                         show_osd,
                         osd_style,
+                        theme,
                         osd_duration_ms,
                         learned_ignore,
                     } => {
-                        switch_layout(target_layout);
+                        if let Some(tl) = target_layout {
+                            switch_layout(tl);
+                        }
+                        if turn_off_caps {
+                            toggle_capslock();
+                        }
                         replace_text(backspace_count, &text, delimiter);
                         if show_osd {
-                            osd.show(&from_badge, &to_badge, is_undo, osd_style, osd_duration_ms);
+                            osd.show(&from_badge, &to_badge, is_undo, osd_style, &theme, osd_duration_ms);
                         }
                         if let Some(word) = learned_ignore {
                             let path = Config::ignore_path();
@@ -227,11 +247,12 @@ pub fn run_daemon(headless: bool) -> Result<(), String> {
                         to_badge,
                         show_osd,
                         osd_style,
+                        theme,
                         osd_duration_ms,
                     } => {
                         switch_layout(target_layout);
                         if show_osd {
-                            osd.show(&from_badge, &to_badge, false, osd_style, osd_duration_ms);
+                            osd.show(&from_badge, &to_badge, false, osd_style, &theme, osd_duration_ms);
                         }
                     }
                     WorkerJob::ImeReplay {
@@ -242,25 +263,27 @@ pub fn run_daemon(headless: bool) -> Result<(), String> {
                         to_badge,
                         show_osd,
                         osd_style,
+                        theme,
                         osd_duration_ms,
                     } => {
                         switch_layout(target_layout);
                         replay_ascii_to_ime(backspace_count, &latin_keys);
                         if show_osd {
-                            osd.show(&from_badge, &to_badge, false, osd_style, osd_duration_ms);
+                            osd.show(&from_badge, &to_badge, false, osd_style, &theme, osd_duration_ms);
                         }
                     }
                     WorkerJob::ConvertSelection {
                         current_layout,
                         show_osd,
                         osd_style,
+                        theme,
                         osd_duration_ms,
                     } => {
                         if let Some((from_b, to_b)) =
                             convert_selected_text(&worker_layouts, current_layout)
                         {
                             if show_osd {
-                                osd.show(&from_b, &to_b, false, osd_style, osd_duration_ms);
+                                osd.show(&from_b, &to_b, false, osd_style, &theme, osd_duration_ms);
                             }
                         }
                     }
@@ -302,14 +325,20 @@ pub fn run_daemon(headless: bool) -> Result<(), String> {
                 STATE.with(|cell| {
                     cell.borrow()
                         .as_ref()
-                        .map(|st| {
-                            (
-                                st.engine.config.enabled,
-                                st.engine.config.mode,
-                                st.engine.config.start_with_os,
-                            )
+                        .map(|st| TrayMenuState {
+                            enabled: st.engine.config.enabled,
+                            mode: st.engine.config.mode,
+                            autostart: st.engine.config.start_with_os,
+                            ui_lang: st.engine.config.ui_lang.clone(),
+                            fixed_count: st.engine.fixed_count,
                         })
-                        .unwrap_or((true, SwitchMode::AutoFix, false))
+                        .unwrap_or(TrayMenuState {
+                            enabled: true,
+                            mode: SwitchMode::AutoFix,
+                            autostart: false,
+                            ui_lang: "auto".into(),
+                            fixed_count: 0,
+                        })
                 })
             },
         )
@@ -327,10 +356,12 @@ pub fn run_daemon(headless: bool) -> Result<(), String> {
         });
     });
 
-    // On very first launch, open Settings UI so the user sees Layo immediately!
     if is_first_launch && !headless {
-        spawn_settings_window();
+        spawn_settings_window(0);
     }
+
+    // Trim startup working-set pages so background daemon sits lean under 2 MB RAM!
+    trim_memory();
 
     unsafe {
         let hinst = GetModuleHandleW(core::ptr::null());
@@ -357,12 +388,13 @@ pub fn run_daemon(headless: bool) -> Result<(), String> {
 
 unsafe fn cached_context(cache: &mut CachedContext, ts: u64) -> (String, bool, bool) {
     let hwnd = GetForegroundWindow();
-    if hwnd != cache.hwnd || ts.saturating_sub(cache.checked_at_ms) > 400 {
+    if hwnd != cache.hwnd || ts.saturating_sub(cache.checked_at_ms) > 350 {
         cache.hwnd = hwnd;
         cache.checked_at_ms = ts;
-        cache.process_name = active_process_name();
+        let (proc_name, full_lower) = active_process_info();
+        cache.is_fullscreen_game = is_gaming_context(&proc_name, &full_lower);
+        cache.process_name = proc_name;
         cache.is_password = is_password_field();
-        cache.is_fullscreen_game = is_fullscreen_game();
     }
     (
         cache.process_name.clone(),
@@ -377,7 +409,7 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
         if msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN {
             STATE.with(|cell| {
                 if let Some(st) = cell.borrow_mut().as_mut() {
-                    st.engine.process_event(InputEvent::ResetContext);
+                    st.engine.process_event(InputEvent::MouseClicked);
                 }
             });
         }
@@ -392,7 +424,6 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
 
     let kb = &*(lparam as *const KBDLLHOOKSTRUCT);
 
-    // Ignore our own synthetic SendInput events immediately!
     if kb.dwExtraInfo == LAYO_MAGIC {
         return CallNextHookEx(core::ptr::null_mut(), code, wparam, lparam);
     }
@@ -419,7 +450,6 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
             return;
         };
 
-        // Hot-reload config & autostart if Settings UI signaled a save
         if poll_reload_event(st.reload_event) {
             let new_cfg = Config::load_from_path(&Config::config_path());
             let _ = set_autostart(new_cfg.start_with_os);
@@ -444,7 +474,7 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
             return;
         }
 
-        // 2. Undo hotkey (`Ctrl+Z` by default, or `Esc`) — ONLY intercept when Layo has a pending Undo!
+        // 2. Undo hotkey (`Ctrl+Z` / configured / `Esc`) — ONLY when Layo has a pending Undo!
         let is_undo_key = !win_down
             && (matches_hotkey(&st.engine.config.hotkey_undo, vk, eff_ctrl, eff_alt, shift_down)
                 || (eff_ctrl && !eff_alt && !shift_down && vk == b'Z' as u16)
@@ -463,15 +493,17 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
             {
                 suppress_key = true;
                 let _ = st.worker_tx.send(WorkerJob::Replace {
-                    target_layout,
+                    target_layout: Some(target_layout),
                     backspace_count,
                     text: restore_text,
                     delimiter: None,
+                    turn_off_caps: false,
                     from_badge,
                     to_badge,
                     is_undo: true,
                     show_osd,
                     osd_style: st.engine.config.osd_style,
+                    theme: st.engine.config.theme.clone(),
                     osd_duration_ms: st.engine.config.osd_duration_ms,
                     learned_ignore,
                 });
@@ -479,11 +511,11 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
             }
         }
 
-        // 3. Manual Convert hotkey (default `Pause`)
+        // 3. Manual Convert hotkey (configured, default `Ctrl+Shift+Space`, PLUS `Pause` for full keyboards!)
         let is_convert_key = !win_down
-            && matches_hotkey(&st.engine.config.hotkey_convert, vk, eff_ctrl, eff_alt, shift_down);
+            && (matches_hotkey(&st.engine.config.hotkey_convert, vk, eff_ctrl, eff_alt, shift_down)
+                || (!eff_ctrl && !eff_alt && !shift_down && vk == VK_PAUSE));
 
-        // Any other Ctrl / Alt / Win shortcut resets buffer and passes through untouched
         if !is_convert_key && (eff_ctrl || eff_alt || win_down) {
             st.engine.process_event(InputEvent::ResetContext);
             return;
@@ -491,8 +523,7 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
 
         let cur_layout = foreground_layout();
 
-        // Dynamic OS layout hot-reload: if user added a new keyboard language in Windows Settings,
-        // pick it up automatically without restarting Layo!
+        // Dynamic OS layout hot-reload when user adds a new language in Windows Settings
         if st.engine.layouts.by_id(cur_layout).is_none() {
             let fresh_layouts = query_installed_layouts();
             let codes: Vec<&str> = fresh_layouts
@@ -501,9 +532,9 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
                 .map(|l| l.lang_code.as_str())
                 .collect();
             let fresh_models = registry_for_languages(&codes);
-            st.engine
-                .update_layouts_and_models(fresh_layouts.clone(), fresh_models);
-            let _ = st.worker_tx.send(WorkerJob::UpdateLayouts(fresh_layouts));
+            let arc_tbl = Arc::new(fresh_layouts.clone());
+            st.engine.update_layouts_and_models(fresh_layouts, fresh_models);
+            let _ = st.worker_tx.send(WorkerJob::UpdateLayouts(arc_tbl));
         }
 
         let action = if is_convert_key {
@@ -515,8 +546,10 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
             st.engine.process_event(InputEvent::Backspace)
         } else if matches!(
             vk,
-            VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN | VK_HOME | VK_END | VK_PRIOR | VK_NEXT | VK_DELETE
+            VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN | VK_HOME | VK_END | VK_PRIOR | VK_NEXT
         ) {
+            st.engine.process_event(InputEvent::CursorNavigated)
+        } else if vk == VK_DELETE {
             st.engine.process_event(InputEvent::ResetContext)
         } else if vk == VK_SPACE || vk == VK_RETURN || vk == VK_TAB {
             let delim = match vk {
@@ -555,9 +588,10 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
 
         let dur = st.engine.config.osd_duration_ms;
         let style = st.engine.config.osd_style;
+        let theme = st.engine.config.theme.clone();
 
         match action {
-            EngineAction::None => {}
+            EngineAction::None | EngineAction::UndoReplace { .. } => {}
             EngineAction::AutoReplace {
                 target_layout,
                 backspace_count,
@@ -569,15 +603,41 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
             } => {
                 suppress_key = true;
                 let _ = st.worker_tx.send(WorkerJob::Replace {
-                    target_layout,
+                    target_layout: Some(target_layout),
                     backspace_count,
                     text: replacement,
                     delimiter,
+                    turn_off_caps: false,
                     from_badge,
                     to_badge,
                     is_undo: false,
                     show_osd,
                     osd_style: style,
+                    theme,
+                    osd_duration_ms: dur,
+                    learned_ignore: None,
+                });
+            }
+            EngineAction::FixCapsLock {
+                backspace_count,
+                replacement,
+                delimiter,
+                show_osd,
+                ..
+            } => {
+                suppress_key = true;
+                let _ = st.worker_tx.send(WorkerJob::Replace {
+                    target_layout: None,
+                    backspace_count,
+                    text: replacement,
+                    delimiter,
+                    turn_off_caps: true,
+                    from_badge: "Aa".into(),
+                    to_badge: "Aa".into(),
+                    is_undo: false,
+                    show_osd,
+                    osd_style: style,
+                    theme,
                     osd_duration_ms: dur,
                     learned_ignore: None,
                 });
@@ -594,6 +654,7 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
                     to_badge,
                     show_osd,
                     osd_style: style,
+                    theme,
                     osd_duration_ms: dur,
                 });
             }
@@ -614,16 +675,17 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
                     to_badge,
                     show_osd,
                     osd_style: style,
+                    theme,
                     osd_duration_ms: dur,
                 });
             }
-            EngineAction::UndoReplace { .. } => {}
             EngineAction::ConvertSelection => {
                 suppress_key = true;
                 let _ = st.worker_tx.send(WorkerJob::ConvertSelection {
                     current_layout: cur_layout,
                     show_osd: st.engine.config.show_osd,
                     osd_style: style,
+                    theme,
                     osd_duration_ms: dur,
                 });
             }

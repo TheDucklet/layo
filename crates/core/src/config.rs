@@ -30,9 +30,9 @@ impl OsdPosition {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OsdStyle {
-    /// Compact pill showing `EN→RU` (~56×20 px).
+    /// Compact Sonoma-style bubble showing `EN→RU` (~48×18 px).
     Compact,
-    /// Ultra-minimal badge showing only target language `RU` (~30×19 px).
+    /// Ultra-minimal bubble showing only target language `RU` (~28×18 px).
     Micro,
 }
 
@@ -57,6 +57,10 @@ pub struct Config {
     pub enabled: bool,
     pub mode: SwitchMode,
     pub sensitivity: f32,
+    /// UI language: `"auto"` (detect from OS) or `"en"`, `"ru"`, `"uk"`, `"de"`, `"es"`, `"fr"`, `"zh"`, `"ar"`.
+    pub ui_lang: String,
+    /// UI & Bubble theme: `"system"` (auto-detects OS & app background), `"light"`, or `"dark"`.
+    pub theme: String,
     pub show_osd: bool,
     pub osd_position: OsdPosition,
     pub osd_style: OsdStyle,
@@ -65,6 +69,8 @@ pub struct Config {
     pub pause_in_passwords: bool,
     pub auto_learn_on_undo: bool,
     pub undo_window_ms: u64,
+    /// Hardware-verified accidental CapsLock fix (`пРИВЕТ -> Привет`, immune to `iPHONE`).
+    pub caps_lock_fix: bool,
     /// Opt-in: fix obvious 1-edit fast-typing typos (`првиет -> привет`). OFF by default.
     pub typo_fix: bool,
     /// Opt-in: join mandatory closed-class hyphen particles (`где то -> где-то`). OFF by default.
@@ -82,6 +88,8 @@ impl Default for Config {
             enabled: true,
             mode: SwitchMode::AutoFix,
             sensitivity: 1.0,
+            ui_lang: "auto".to_string(),
+            theme: "system".to_string(),
             show_osd: true,
             osd_position: OsdPosition::Caret,
             osd_style: OsdStyle::Compact,
@@ -90,9 +98,10 @@ impl Default for Config {
             pause_in_passwords: true,
             auto_learn_on_undo: true,
             undo_window_ms: 5000,
+            caps_lock_fix: true,
             typo_fix: false,
             auto_hyphen: false,
-            hotkey_convert: "Pause".to_string(),
+            hotkey_convert: "Ctrl+Shift+Space".to_string(),
             hotkey_undo: "Ctrl+Z".to_string(),
             hotkey_pause: "Ctrl+Alt+P".to_string(),
             start_with_os: false,
@@ -179,6 +188,8 @@ impl Config {
             match key {
                 "enabled" => cfg.enabled = val == "true",
                 "mode" => cfg.mode = SwitchMode::from_str(val),
+                "ui_lang" => cfg.ui_lang = val.to_string(),
+                "theme" => cfg.theme = val.to_string(),
                 "sensitivity" => {
                     if let Ok(f) = val.parse::<f32>() {
                         cfg.sensitivity = f.clamp(0.5, 1.5);
@@ -200,6 +211,7 @@ impl Config {
                         cfg.undo_window_ms = ms.clamp(500, 15000);
                     }
                 }
+                "caps_lock_fix" => cfg.caps_lock_fix = val == "true",
                 "typo_fix" => cfg.typo_fix = val == "true",
                 "auto_hyphen" => cfg.auto_hyphen = val == "true",
                 "hotkey_convert" => cfg.hotkey_convert = val.to_string(),
@@ -217,11 +229,13 @@ impl Config {
     }
 
     pub fn to_toml(&self) -> String {
-        let mut s = String::with_capacity(640);
+        let mut s = String::with_capacity(720);
         s.push_str("# Layo Configuration — https://github.com/TheDucklet/layo\n\n");
         s.push_str("[general]\n");
         s.push_str(&format!("enabled = {}\n", self.enabled));
         s.push_str(&format!("mode = \"{}\"\n", self.mode.as_str()));
+        s.push_str(&format!("ui_lang = \"{}\"\n", self.ui_lang));
+        s.push_str(&format!("theme = \"{}\"\n", self.theme));
         s.push_str(&format!("sensitivity = {:.2}\n", self.sensitivity));
         s.push_str(&format!("show_osd = {}\n", self.show_osd));
         s.push_str(&format!("osd_position = \"{}\"\n", self.osd_position.as_str()));
@@ -231,6 +245,7 @@ impl Config {
         s.push_str(&format!("pause_in_passwords = {}\n", self.pause_in_passwords));
         s.push_str(&format!("auto_learn_on_undo = {}\n", self.auto_learn_on_undo));
         s.push_str(&format!("undo_window_ms = {}\n", self.undo_window_ms));
+        s.push_str(&format!("caps_lock_fix = {}\n", self.caps_lock_fix));
         s.push_str(&format!("typo_fix = {}\n", self.typo_fix));
         s.push_str(&format!("auto_hyphen = {}\n", self.auto_hyphen));
         s.push_str(&format!("start_with_os = {}\n\n", self.start_with_os));

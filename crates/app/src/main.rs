@@ -92,9 +92,22 @@ fn main() {
             let cfg_path = Config::config_path();
             let cfg = Config::load_from_path(&cfg_path);
             let layouts = layo_platform::query_installed_layouts();
-            if let Err(e) = layo_settings_ui::run_settings_window(cfg, layouts, || {
-                layo_platform::signal_config_reload();
-            }) {
+            let sys_lang = layo_platform::system_ui_lang();
+            let fixed_count = args
+                .iter()
+                .position(|a| a == "--fixed-count")
+                .and_then(|i| args.get(i + 1))
+                .and_then(|v| v.parse::<u32>().ok())
+                .unwrap_or(0);
+            if let Err(e) = layo_settings_ui::run_settings_window(
+                cfg,
+                layouts,
+                sys_lang,
+                fixed_count,
+                || {
+                    layo_platform::signal_config_reload();
+                },
+            ) {
                 eprintln!("Settings UI error: {}", e);
             }
         }

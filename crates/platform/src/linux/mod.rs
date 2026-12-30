@@ -1,63 +1,247 @@
-//! Linux native backend for Layo:
-//! - X11 via pure-Rust `x11rb` (XKB group introspection/switching + XTest injection)
-//! - Wayland detection with XDG autostart & `SIGUSR1` config hot-reload
+//! Real Linux X11 backend for Layo (pure Rust `x11rb`):
+//! - Global non-intrusive keystroke & mouse capture via `XRecord`
+//! - Dynamic XKB group inspection & layout switching via `xkb`
+//! - Atomic Backspace + keysym replacement via `XTest`
+//! - Active window process lookup via `_NET_ACTIVE_WINDOW` + `/proc/<pid>/comm`
+//! - XDG autostart + `SIGUSR1` config hot-reload + clean Wayland session detection
 
+use layo_core::buffer::KeyStroke;
 use layo_core::config::Config;
+use layo_core::engine::{Engine, EngineAction, InputEvent};
 use layo_core::keymap::{script_for_lang, LayoutId, LayoutMap, LayoutTable};
+use layo_core::packs::registry_for_languages;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 use x11rb::connection::Connection;
+use x11rb::protocol::record::{self, ConnectionExt as RecordExt};
 use x11rb::protocol::xkb::{self, ConnectionExt as XkbExt};
+use x11rb::protocol::xproto::{self, ConnectionExt as XprotoExt};
+use x11rb::protocol::xtest::ConnectionExt as XtestExt;
 
-/// Query installed keyboard layouts on Linux (X11 XKB groups, with clean fallback).
+static RELOAD_FLAG: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn handle_sigusr1(_sig: libc::c_int) {
+    RELOAD_FLAG.store(true, Ordering::Relaxed);
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Convert X11 evdev keycode (`scancode + 8`) to normalized PS/2 Set-1 scancode.
+#[inline]
+fn x11_keycode_to_scancode(kc: u8) -> u16 {
+    kc.saturating_sub(8) as u16
+}
+
+fn build_standard_map(group_id: LayoutId, lang: &str) -> LayoutMap {
+    let (script, rtl) = script_for_lang(lang);
+    let mut m = LayoutMap::new(group_id, lang, script, rtl);
+    if lang == "ru" {
+        for (sc, n, s) in [
+            (0x0C, "-", "_"), (0x10, "й", "Й"), (0x11, "ц", "Ц"), (0x12, "у", "У"),
+            (0x13, "к", "К"), (0x14, "е", "Е"), (0x15, "н", "Н"), (0x16, "г", "Г"),
+            (0x17, "ш", "Ш"), (0x18, "щ", "Щ"), (0x19, "з", "З"), (0x1A, "х", "Х"),
+            (0x1B, "ъ", "Ъ"), (0x1E, "ф", "Ф"), (0x1F, "ы", "Ы"), (0x20, "в", "В"),
+            (0x21, "а", "А"), (0x22, "п", "П"), (0x23, "р", "Р"), (0x24, "о", "О"),
+            (0x25, "л", "Л"), (0x26, "д", "Д"), (0x27, "ж", "Ж"), (0x28, "э", "Э"),
+            (0x29, "ё", "Ё"), (0x2C, "я", "Я"), (0x2D, "ч", "Ч"), (0x2E, "с", "С"),
+            (0x2F, "м", "М"), (0x30, "и", "И"), (0x31, "т", "Т"), (0x32, "ь", "Ь"),
+            (0x33, "б", "Б"), (0x34, "ю", "Ю"), (0x35, ".", ","),
+        ] {
+            m.set_key(sc, n, s, "");
+        }
+    } else {
+        for (sc, n, s) in [
+            (0x02, "1", "!"), (0x0A, "9", "("), (0x0B, "0", ")"), (0x0C, "-", "_"),
+            (0x10, "q", "Q"), (0x11, "w", "W"), (0x12, "e", "E"), (0x13, "r", "R"),
+            (0x14, "t", "T"), (0x15, "y", "Y"), (0x16, "u", "U"), (0x17, "i", "I"),
+            (0x18, "o", "O"), (0x19, "p", "P"), (0x1A, "[", "{"), (0x1B, "]", "}"),
+            (0x1E, "a", "A"), (0x1F, "s", "S"), (0x20, "d", "D"), (0x21, "f", "F"),
+            (0x22, "g", "G"), (0x23, "h", "H"), (0x24, "j", "J"), (0x25, "k", "K"),
+            (0x26, "l", "L"), (0x27, ";", ":"), (0x28, "'", "\""), (0x29, "`", "~"),
+            (0x2C, "z", "Z"), (0x2D, "x", "X"), (0x2E, "c", "C"), (0x2F, "v", "V"),
+            (0x30, "b", "B"), (0x31, "n", "N"), (0x32, "m", "M"), (0x33, ",", "<"),
+            (0x34, ".", ">"), (0x35, "/", "?"),
+        ] {
+            m.set_key(sc, n, s, "");
+        }
+    }
+    m
+}
+
+/// Query installed XKB keyboard layout groups on Linux X11.
 pub fn query_installed_layouts() -> LayoutTable {
+    let mut maps = Vec::new();
     if let Ok((conn, _)) = x11rb::connect(None) {
-        if let Ok(cookie) = conn.xkb_use_extension(1, 0) {
-            let _ = cookie.reply();
+        if conn.xkb_use_extension(1, 0).ok().and_then(|c| c.reply().ok()).is_some() {
+            if let Ok(names) = conn
+                .xkb_get_names(
+                    xkb::ID::USE_CORE_KBD.into(),
+                    xkb::NameDetail::GROUP_NAMES,
+                )
+                .ok()
+                .and_then(|c| c.reply().ok())
+                .ok_or(())
+            {
+                if let Some(groups) = names.value_list.groups {
+                    for (idx, atom) in groups.iter().enumerate() {
+                        if *atom == 0 {
+                            continue;
+                        }
+                        let name = conn
+                            .get_atom_name(*atom)
+                            .ok()
+                            .and_then(|c| c.reply().ok())
+                            .map(|r| String::from_utf8_lossy(&r.name).to_ascii_lowercase())
+                            .unwrap_or_default();
+                        let code = if name.contains("russian") {
+                            "ru"
+                        } else if name.contains("ukrainian") {
+                            "uk"
+                        } else if name.contains("german") {
+                            "de"
+                        } else if name.contains("french") {
+                            "fr"
+                        } else if name.contains("spanish") {
+                            "es"
+                        } else if name.contains("arabic") {
+                            "ar"
+                        } else if name.contains("hebrew") {
+                            "he"
+                        } else if name.contains("korean") {
+                            "ko"
+                        } else {
+                            "en"
+                        };
+                        maps.push(build_standard_map(idx as LayoutId, code));
+                    }
+                }
+            }
         }
     }
 
-    let (en_script, en_rtl) = script_for_lang("en");
-    let mut en = LayoutMap::new(0, "en", en_script, en_rtl);
-    for (sc, n, s) in [
-        (0x10, "q", "Q"), (0x11, "w", "W"), (0x12, "e", "E"), (0x13, "r", "R"),
-        (0x14, "t", "T"), (0x15, "y", "Y"), (0x16, "u", "U"), (0x17, "i", "I"),
-        (0x18, "o", "O"), (0x19, "p", "P"), (0x1A, "[", "{"), (0x1B, "]", "}"),
-        (0x1E, "a", "A"), (0x1F, "s", "S"), (0x20, "d", "D"), (0x21, "f", "F"),
-        (0x22, "g", "G"), (0x23, "h", "H"), (0x24, "j", "J"), (0x25, "k", "K"),
-        (0x26, "l", "L"), (0x27, ";", ":"), (0x28, "'", "\""), (0x2C, "z", "Z"),
-        (0x2D, "x", "X"), (0x2E, "c", "C"), (0x2F, "v", "V"), (0x30, "b", "B"),
-        (0x31, "n", "N"), (0x32, "m", "M"), (0x33, ",", "<"), (0x34, ".", ">"),
-    ] {
-        en.set_key(sc, n, s, "");
+    if maps.is_empty() {
+        maps.push(build_standard_map(0, "en"));
     }
-    LayoutTable::new(vec![en])
+    LayoutTable::new(maps)
 }
 
-/// Switch active XKB layout group on X11.
-pub fn switch_x11_group(group: LayoutId) {
-    if let Ok((conn, _)) = x11rb::connect(None) {
-        let _ = conn.xkb_use_extension(1, 0);
-        let grp = match group {
-            0 => xkb::Group::ONE,
-            1 => xkb::Group::TWO,
-            2 => xkb::Group::THREE,
-            _ => xkb::Group::FOUR,
+fn current_x11_group<C: Connection>(conn: &C) -> LayoutId {
+    conn.xkb_get_state(xkb::ID::USE_CORE_KBD.into())
+        .ok()
+        .and_then(|c| c.reply().ok())
+        .map(|s| u8::from(s.group) as LayoutId)
+        .unwrap_or(0)
+}
+
+fn active_x11_process<C: Connection>(conn: &C, root: u32) -> String {
+    let active_atom = conn
+        .intern_atom(false, b"_NET_ACTIVE_WINDOW")
+        .ok()
+        .and_then(|c| c.reply().ok())
+        .map(|r| r.atom)
+        .unwrap_or(0);
+    let pid_atom = conn
+        .intern_atom(false, b"_NET_WM_PID")
+        .ok()
+        .and_then(|c| c.reply().ok())
+        .map(|r| r.atom)
+        .unwrap_or(0);
+    if active_atom == 0 || pid_atom == 0 {
+        return String::new();
+    }
+    let win = conn
+        .get_property(false, root, active_atom, xproto::AtomEnum::WINDOW, 0, 1)
+        .ok()
+        .and_then(|c| c.reply().ok())
+        .and_then(|r| r.value32().and_then(|mut it| it.next()))
+        .unwrap_or(0);
+    if win == 0 {
+        return String::new();
+    }
+    let pid = conn
+        .get_property(false, win, pid_atom, xproto::AtomEnum::CARDINAL, 0, 1)
+        .ok()
+        .and_then(|c| c.reply().ok())
+        .and_then(|r| r.value32().and_then(|mut it| it.next()))
+        .unwrap_or(0);
+    if pid == 0 {
+        return String::new();
+    }
+    std::fs::read_to_string(format!("/proc/{}/comm", pid))
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default()
+}
+
+pub fn switch_x11_group<C: Connection>(conn: &C, group: LayoutId) {
+    let grp = match group {
+        0 => xkb::Group::ONE,
+        1 => xkb::Group::TWO,
+        2 => xkb::Group::THREE,
+        _ => xkb::Group::FOUR,
+    };
+    let _ = conn.xkb_latch_lock_state(
+        xkb::ID::USE_CORE_KBD.into(),
+        xkb::ModMask::default(),
+        xkb::ModMask::default(),
+        true,
+        grp,
+        xkb::ModMask::default(),
+        false,
+        0,
+    );
+    let _ = conn.flush();
+}
+
+fn xtest_send_backspaces_and_keys<C: Connection>(
+    conn: &C,
+    root: u32,
+    bs_count: usize,
+    target_map: &LayoutMap,
+    text: &str,
+    delimiter: Option<char>,
+) {
+    // Keycode 22 = BackSpace on standard evdev/X11
+    for _ in 0..bs_count {
+        let _ = conn.xtest_fake_input(xproto::KEY_PRESS_EVENT, 22, 0, root, 0, 0, 0);
+        let _ = conn.xtest_fake_input(xproto::KEY_RELEASE_EVENT, 22, 0, root, 0, 0, 0);
+    }
+
+    for opt_k in target_map.text_to_keys(text) {
+        if let Some(ks) = opt_k {
+            let kc = (ks.scancode + 8) as u8;
+            if ks.shift {
+                let _ = conn.xtest_fake_input(xproto::KEY_PRESS_EVENT, 50, 0, root, 0, 0, 0);
+            }
+            let _ = conn.xtest_fake_input(xproto::KEY_PRESS_EVENT, kc, 0, root, 0, 0, 0);
+            let _ = conn.xtest_fake_input(xproto::KEY_RELEASE_EVENT, kc, 0, root, 0, 0, 0);
+            if ks.shift {
+                let _ = conn.xtest_fake_input(xproto::KEY_RELEASE_EVENT, 50, 0, root, 0, 0, 0);
+            }
+        }
+    }
+
+    if let Some(d) = delimiter {
+        let kc: Option<u8> = match d {
+            ' ' => Some(65),
+            '\r' | '\n' => Some(36),
+            '\t' => Some(23),
+            _ => None,
         };
-        let _ = conn.xkb_latch_lock_state(
-            xkb::ID::USE_CORE_KBD.into(),
-            xkb::ModMask::default(),
-            xkb::ModMask::default(),
-            true,
-            grp,
-            xkb::ModMask::default(),
-            false,
-            0,
-        );
-        let _ = conn.flush();
+        if let Some(k) = kc {
+            let _ = conn.xtest_fake_input(xproto::KEY_PRESS_EVENT, k, 0, root, 0, 0, 0);
+            let _ = conn.xtest_fake_input(xproto::KEY_RELEASE_EVENT, k, 0, root, 0, 0, 0);
+        }
     }
+    let _ = conn.flush();
 }
 
-/// Start the Linux background daemon (X11 event loop or Wayland guidance).
+/// Start the Linux X11 background daemon using `XRecord` (global capture) + `XKB` + `XTest`.
 pub fn run_daemon(_headless: bool) -> Result<(), String> {
     let pid_path = pid_file_path();
     if let Some(parent) = pid_path.parent() {
@@ -65,29 +249,203 @@ pub fn run_daemon(_headless: bool) -> Result<(), String> {
     }
     let _ = std::fs::write(&pid_path, std::process::id().to_string());
 
-    let _cfg = Config::load_from_path(&Config::config_path());
+    unsafe {
+        libc::signal(libc::SIGUSR1, handle_sigusr1 as usize);
+    }
 
     if std::env::var("WAYLAND_DISPLAY").is_ok() && std::env::var("DISPLAY").is_err() {
         return Err(
-            "Pure Wayland session detected: Wayland blocks global keystroke sniffing by design. \
-             Run under XWayland/X11 or enable the IBus/Fcitx5 bridge."
+            "Pure Wayland session detected: Wayland blocks global keystroke capture by design. \
+             Run under X11/XWayland or enable an IBus/Fcitx5 bridge."
                 .into(),
         );
     }
 
-    let (conn, _screen_num) =
+    let (ctrl_conn, screen_num) =
         x11rb::connect(None).map_err(|e| format!("Failed to connect to X11 display: {}", e))?;
-    let _ = conn.xkb_use_extension(1, 0);
+    let (data_conn, _) =
+        x11rb::connect(None).map_err(|e| format!("Failed to open XRecord connection: {}", e))?;
 
-    loop {
-        match conn.wait_for_event() {
-            Ok(_ev) => {}
-            Err(e) => return Err(format!("X11 event loop ended: {}", e)),
+    let root = ctrl_conn.setup().roots[screen_num].root;
+    let _ = ctrl_conn.xkb_use_extension(1, 0);
+
+    let cfg = Config::load_from_path(&Config::config_path());
+    let layouts = query_installed_layouts();
+    let codes: Vec<&str> = layouts.layouts.iter().map(|l| l.lang_code.as_str()).collect();
+    let models = registry_for_languages(&codes);
+    let mut engine = Engine::new(cfg, layouts, models);
+    if let Ok(ign) = std::fs::read_to_string(Config::ignore_path()) {
+        engine.rules.load_ignore_text(&ign);
+    }
+
+    let ctx_id = ctrl_conn
+        .generate_id()
+        .map_err(|e| format!("XRecord id error: {}", e))?;
+    let range = record::Range {
+        core_requests: record::Range8 { first: 0, last: 0 },
+        core_replies: record::Range8 { first: 0, last: 0 },
+        ext_requests: record::ExtRange {
+            major: record::Range8 { first: 0, last: 0 },
+            minor: record::Range16 { first: 0, last: 0 },
+        },
+        ext_replies: record::ExtRange {
+            major: record::Range8 { first: 0, last: 0 },
+            minor: record::Range16 { first: 0, last: 0 },
+        },
+        delivered_events: record::Range8 { first: 0, last: 0 },
+        device_events: record::Range8 {
+            first: xproto::KEY_PRESS_EVENT,
+            last: xproto::BUTTON_PRESS_EVENT,
+        },
+        errors: record::Range8 { first: 0, last: 0 },
+        client_started: false,
+        client_died: false,
+    };
+
+    ctrl_conn
+        .record_create_context(ctx_id, 0, &[record::CS::ALL_CLIENTS.into()], &[range])
+        .map_err(|e| format!("XRecord create_context failed: {}", e))?;
+    let _ = ctrl_conn.flush();
+
+    let mut ignore_until_ms: u64 = 0;
+
+    let stream = data_conn
+        .record_enable_context(ctx_id)
+        .map_err(|e| format!("XRecord enable_context failed: {}", e))?;
+
+    for reply_res in stream {
+        let reply = reply_res.map_err(|e| format!("XRecord stream ended: {}", e))?;
+        if RELOAD_FLAG.swap(false, Ordering::Relaxed) {
+            let new_cfg = Config::load_from_path(&Config::config_path());
+            engine.reload_config(new_cfg);
+        }
+        let ts = now_ms();
+        if ts < ignore_until_ms {
+            continue;
+        }
+        if reply.category != 0 || reply.data.len() < 32 {
+            continue;
+        }
+        let ev_type = reply.data[0] & 0x7F;
+        let detail = reply.data[1]; // keycode or button
+        let state_mask = u16::from_ne_bytes([reply.data[28], reply.data[29]]);
+
+        if ev_type == xproto::BUTTON_PRESS_EVENT {
+            engine.process_event(InputEvent::MouseClicked);
+            continue;
+        }
+        if ev_type != xproto::KEY_PRESS_EVENT {
+            continue;
+        }
+
+        let shift = (state_mask & 0x01) != 0;
+        let caps = (state_mask & 0x02) != 0;
+        let ctrl = (state_mask & 0x04) != 0;
+        let alt = (state_mask & 0x08) != 0;
+        let altgr = (state_mask & 0x80) != 0;
+
+        // Ctrl+Z (evdev keycode 52) Undo
+        if ctrl && !alt && !shift && detail == 52 && engine.has_pending_undo(ts) {
+            if let EngineAction::UndoReplace {
+                target_layout,
+                backspace_count,
+                restore_text,
+                ..
+            } = engine.process_event(InputEvent::UndoPressed { timestamp_ms: ts })
+            {
+                if let Some(tmap) = engine.layouts.by_id(target_layout).cloned() {
+                    ignore_until_ms = now_ms() + 120;
+                    switch_x11_group(&ctrl_conn, target_layout);
+                    xtest_send_backspaces_and_keys(
+                        &ctrl_conn,
+                        root,
+                        backspace_count,
+                        &tmap,
+                        &restore_text,
+                        None,
+                    );
+                }
+                continue;
+            }
+        }
+
+        if ctrl || alt {
+            engine.process_event(InputEvent::ResetContext);
+            continue;
+        }
+
+        let cur_group = current_x11_group(&ctrl_conn);
+        let action = match detail {
+            22 => engine.process_event(InputEvent::Backspace),
+            110 | 111 | 113 | 114 | 115 | 116 => engine.process_event(InputEvent::CursorNavigated),
+            65 | 36 | 23 => {
+                let ch = match detail {
+                    36 => '\r',
+                    23 => '\t',
+                    _ => ' ',
+                };
+                let proc_name = active_x11_process(&ctrl_conn, root);
+                engine.process_event(InputEvent::Delimiter {
+                    ch,
+                    current_layout: cur_group,
+                    process_name: proc_name,
+                    is_password: false,
+                    is_fullscreen_game: false,
+                    timestamp_ms: ts,
+                })
+            }
+            kc => {
+                let sc = x11_keycode_to_scancode(kc);
+                if (0x02..=0x35).contains(&sc) || sc == 0x56 {
+                    let proc_name = active_x11_process(&ctrl_conn, root);
+                    engine.process_event(InputEvent::KeyDown {
+                        key: KeyStroke {
+                            scancode: sc,
+                            shift,
+                            caps_lock: caps,
+                            altgr,
+                            produced_len: 0,
+                        },
+                        current_layout: cur_group,
+                        process_name: proc_name,
+                        is_password: false,
+                        is_fullscreen_game: false,
+                        timestamp_ms: ts,
+                    })
+                } else {
+                    EngineAction::None
+                }
+            }
+        };
+
+        if let EngineAction::AutoReplace {
+            target_layout,
+            backspace_count,
+            replacement,
+            delimiter,
+            ..
+        } = action
+        {
+            if let Some(tmap) = engine.layouts.by_id(target_layout).cloned() {
+                // +1 backspace because XRecord is non-blocking (delimiter was already delivered to app)
+                let extra = if delimiter.is_some() { 1 } else { 0 };
+                ignore_until_ms = now_ms() + 140;
+                switch_x11_group(&ctrl_conn, target_layout);
+                xtest_send_backspaces_and_keys(
+                    &ctrl_conn,
+                    root,
+                    backspace_count + extra,
+                    &tmap,
+                    &replacement,
+                    delimiter,
+                );
+            }
         }
     }
+
+    Ok(())
 }
 
-/// Signal the running Linux daemon via `SIGUSR1` to hot-reload `config.toml`.
 pub fn signal_config_reload() {
     if let Ok(pid_str) = std::fs::read_to_string(pid_file_path()) {
         if let Ok(pid) = pid_str.trim().parse::<libc::pid_t>() {
@@ -98,7 +456,6 @@ pub fn signal_config_reload() {
     }
 }
 
-/// Install or remove XDG `~/.config/autostart/layo.desktop`.
 pub fn set_autostart(enabled: bool) -> Result<(), String> {
     let home = std::env::var("HOME").map_err(|e| e.to_string())?;
     let desktop_path = PathBuf::from(home)

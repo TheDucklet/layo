@@ -298,10 +298,10 @@ def main() -> None:
             if is_valid_script_word(lang, tok):
                 weights.append((tok, 5000))
 
-        # Higher vocab cap for major languages, compact for all
-        max_tris = 5500 if ext.exists() else 2500
-        max_shorts = 4500 if ext.exists() else 1500
-        max_vocab = 1800 if lang in ("en", "ru", "uk", "de", "fr", "es") else 600
+        # Balanced size/accuracy caps so all 25 packs fit in ~480 KB total (keeping daemon RAM < 2 MB!)
+        max_tris = 3500 if ext.exists() else 1800
+        max_shorts = 3500 if ext.exists() else 1200
+        max_vocab = 1000 if lang in ("en", "ru", "uk", "de", "fr", "es", "pt", "it") else 0
 
         blob = build_pack_v2(lang, script_kind, is_rtl, weights, max_tris, max_shorts, max_vocab)
         out_file = args.out_dir / f"{lang}.lang"

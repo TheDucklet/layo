@@ -228,6 +228,44 @@ impl<'a> LangModel<'a> {
         self.evaluate_word(word).score
     }
 
+    /// Returns true if `word` looks like a plausible word suffix/ending in this language
+    /// (evaluates internal & ending trigrams WITHOUT the `^` start sentinel!).
+    /// Crucial after mouse clicks so typing `ин`, `ая`, `ость`, `ение`, `ing`, `tion`
+    /// at the end of an existing word is NEVER mistaken for wrong layout!
+    pub fn looks_like_valid_suffix(&self, word: &str) -> bool {
+        let lower = word.to_lowercase();
+        let mut chars = ['\0'; 52];
+        let mut n = 0usize;
+        for ch in lower.chars() {
+            if n >= 50 {
+                break;
+            }
+            chars[n] = ch;
+            n += 1;
+        }
+        chars[n] = '$';
+        n += 1;
+
+        if n < 3 {
+            return true;
+        }
+        let mut hits = 0usize;
+        let mut total = 0usize;
+        let mut tri_buf = [0u8; 16];
+        for i in 0..=(n - 3) {
+            let mut pos = 0usize;
+            for j in 0..3 {
+                let s = chars[i + j].encode_utf8(&mut tri_buf[pos..]);
+                pos += s.len();
+            }
+            if self.trigram_score(&tri_buf[..pos]).is_some() {
+                hits += 1;
+            }
+            total += 1;
+        }
+        total > 0 && hits * 2 >= total
+    }
+
     fn evaluate_single_segment(&self, word: &str) -> WordScore {
         let lower = word.to_lowercase();
         let mut chars = ['\0'; 52];

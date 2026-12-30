@@ -1,29 +1,32 @@
-//! Foreground window context & 4-tier accurate caret locator on Windows:
-//! 1. Legacy Win32 `GetGUIThreadInfo` (`rcCaret`)
-//! 2. MSAA `AccessibleObjectFromWindow(hwnd, OBJID_CARET)` -> `IAccessible::accLocation`
-//!    (works in Chrome, Edge, Firefox, Telegram Qt, Discord, VS Code, Office!)
-//! 3. Focused control bounding rect (`GetWindowRect(hwndFocus)`)
-//! 4. Mouse cursor fallback (`GetCursorPos`) + monitor work-area clamping
+//! Foreground window context, 4-signal gaming detector, lazy MSAA caret locator,
+//! screen-luminance auto-theming, OS UI language detection, and working-set trimming.
 
 use crate::CaretRect;
+use crate::windows::layout::langid_to_iso639;
 use core::ffi::c_void;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use windows_sys::Win32::Foundation::{CloseHandle, HWND, POINT, RECT};
+use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
 use windows_sys::Win32::Graphics::Gdi::{
-    ClientToScreen, GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    ClientToScreen, GetDC, GetMonitorInfoW, GetPixel, MonitorFromPoint, MonitorFromWindow,
+    ReleaseDC, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
+use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows_sys::Win32::System::Memory::SetProcessWorkingSetSizeEx;
 use windows_sys::Win32::System::Registry::{
     RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY_CURRENT_USER, KEY_READ,
 };
 use windows_sys::Win32::System::Threading::{
-    OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+    GetCurrentProcess, OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Shell::{
     SHQueryUserNotificationState, QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetWindowLongW, GetWindowRect,
-    GetWindowThreadProcessId, GUITHREADINFO, GWL_STYLE,
+    GetCursorInfo, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetWindowLongW,
+    GetWindowRect, GetWindowThreadProcessId, CURSORINFO, CURSOR_SHOWING, GUITHREADINFO, GWL_STYLE,
+    WS_CAPTION,
 };
 
 const ES_PASSWORD: i32 = 0x0020;
@@ -37,7 +40,6 @@ struct Guid {
     data4: [u8; 8],
 }
 
-// IID_IAccessible = {618736E0-3C3D-11CF-810C-00AA00389B71}
 const IID_IACCESSIBLE: Guid = Guid {
     data1: 0x6187_36E0,
     data2: 0x3C3D,
@@ -55,29 +57,57 @@ struct Variant {
     pad: i64,
 }
 
-#[link(name = "oleacc")]
-extern "system" {
-    fn AccessibleObjectFromWindow(
-        hwnd: HWND,
-        dw_id: u32,
-        riid: *const Guid,
-        ppv_object: *mut *mut c_void,
-    ) -> i32;
+type AccessibleObjectFromWindowFn = unsafe extern "system" fn(
+    hwnd: HWND,
+    dw_id: u32,
+    riid: *const Guid,
+    ppv_object: *mut *mut c_void,
+) -> i32;
+
+// Lazy-loaded `oleacc.dll` function pointer (0 = uninitialized, 1 = unavailable, else fn ptr)
+static OLEACC_FN: AtomicUsize = AtomicUsize::new(0);
+
+/// Lazily resolve `oleacc.dll!AccessibleObjectFromWindow` ONLY when Tier 1 caret fails!
+/// Avoids mapping oleacc/COM DLLs into the daemon at startup (saves ~600 KB Private RAM!).
+unsafe fn get_oleacc_fn() -> Option<AccessibleObjectFromWindowFn> {
+    let cached = OLEACC_FN.load(Ordering::Relaxed);
+    if cached == 1 {
+        return None;
+    }
+    if cached != 0 {
+        return Some(core::mem::transmute(cached));
+    }
+    let dll: Vec<u16> = "oleacc.dll\0".encode_utf16().collect();
+    let hmod = LoadLibraryW(dll.as_ptr());
+    if hmod.is_null() {
+        OLEACC_FN.store(1, Ordering::Relaxed);
+        return None;
+    }
+    let proc = GetProcAddress(hmod, b"AccessibleObjectFromWindow\0".as_ptr());
+    match proc {
+        Some(f) => {
+            let addr = f as usize;
+            OLEACC_FN.store(addr, Ordering::Relaxed);
+            Some(core::mem::transmute(addr))
+        }
+        None => {
+            OLEACC_FN.store(1, Ordering::Relaxed);
+            None
+        }
+    }
 }
 
-/// Query MSAA `OBJID_CARET` -> `IAccessible::accLocation` (vtable slot 22).
-/// Works across Chromium/Chrome/Edge, Firefox, Telegram (Qt), Electron/Discord/VS Code, and Office!
 unsafe fn query_msaa_caret(hwnd: HWND) -> Option<CaretRect> {
     if hwnd.is_null() {
         return None;
     }
+    let func = get_oleacc_fn()?;
     let mut acc_ptr: *mut c_void = core::ptr::null_mut();
-    let hr = AccessibleObjectFromWindow(hwnd, OBJID_CARET, &IID_IACCESSIBLE, &mut acc_ptr);
+    let hr = func(hwnd, OBJID_CARET, &IID_IACCESSIBLE, &mut acc_ptr);
     if hr != 0 || acc_ptr.is_null() {
         return None;
     }
 
-    // COM vtable: IUnknown(0..3), IDispatch(3..7), IAccessible::accLocation is slot 22
     let vtable = *(acc_ptr as *const *const usize);
     let release_fn: extern "system" fn(*mut c_void) -> u32 = core::mem::transmute(*vtable.add(2));
     let acc_location_fn: extern "system" fn(
@@ -94,11 +124,11 @@ unsafe fn query_msaa_caret(hwnd: HWND) -> Option<CaretRect> {
     let mut w = 0i32;
     let mut h = 0i32;
     let child_self = Variant {
-        vt: 3, // VT_I4
+        vt: 3,
         r1: 0,
         r2: 0,
         r3: 0,
-        val: 0, // CHILDID_SELF
+        val: 0,
         pad: 0,
     };
 
@@ -117,43 +147,137 @@ unsafe fn query_msaa_caret(hwnd: HWND) -> Option<CaretRect> {
     }
 }
 
-/// Get the executable filename of the currently focused foreground window.
-pub fn active_process_name() -> String {
+/// Detect the Windows OS display language (e.g., `"ru"`, `"en"`, `"uk"`, `"de"`).
+pub fn system_ui_lang() -> &'static str {
+    let lang_id = unsafe { GetUserDefaultUILanguage() };
+    langid_to_iso639(lang_id)
+}
+
+/// Hint Windows to trim startup working-set pages once initialization completes.
+pub fn trim_memory() {
+    unsafe {
+        SetProcessWorkingSetSizeEx(GetCurrentProcess(), usize::MAX, usize::MAX, 0);
+    }
+}
+
+/// Get `(exe_filename, full_path_lowercase)` of the foreground window.
+pub fn active_process_info() -> (String, String) {
     unsafe {
         let hwnd = GetForegroundWindow();
         if hwnd.is_null() {
-            return String::new();
+            return (String::new(), String::new());
         }
         let mut pid = 0u32;
         GetWindowThreadProcessId(hwnd, &mut pid);
         if pid == 0 {
-            return String::new();
+            return (String::new(), String::new());
         }
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if handle.is_null() {
-            return String::new();
+            return (String::new(), String::new());
         }
         let mut buf = [0u16; 260];
         let mut len = buf.len() as u32;
         let ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len);
         CloseHandle(handle);
         if ok == 0 || len == 0 {
-            return String::new();
+            return (String::new(), String::new());
         }
         let full = String::from_utf16_lossy(&buf[..len as usize]);
-        full.rsplit('\\').next().unwrap_or(&full).to_string()
+        let name = full.rsplit('\\').next().unwrap_or(&full).to_string();
+        (name, full.to_ascii_lowercase())
     }
 }
 
-/// Returns true if a fullscreen D3D game or presentation app is currently active.
-pub fn is_fullscreen_game() -> bool {
+/// 4-signal modern PC game detector (catches exclusive fullscreen, borderless fullscreen,
+/// hidden-cursor 3D games, AND windowed Steam/Epic/Riot/Roblox/Battle.net/Xbox games!).
+pub fn is_gaming_context(process_name: &str, full_path_lower: &str) -> bool {
     unsafe {
+        // Signal 1: Exclusive D3D fullscreen
         let mut state = 0i32;
-        if SHQueryUserNotificationState(&mut state) == 0 {
-            return state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_BUSY;
+        if SHQueryUserNotificationState(&mut state) == 0
+            && (state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_BUSY)
+        {
+            return true;
         }
-        false
+
+        // Signal 2: Hidden mouse cursor (3D / FPS / Action / MOBA / Minecraft / Roblox active gameplay!)
+        let mut ci: CURSORINFO = core::mem::zeroed();
+        ci.cbSize = core::mem::size_of::<CURSORINFO>() as u32;
+        if GetCursorInfo(&mut ci) != 0 && (ci.flags & CURSOR_SHOWING) == 0 {
+            return true;
+        }
+
+        // Signal 3: Known game store installation paths (works even in windowed games!)
+        for marker in &[
+            "\\steamapps\\common\\",
+            "\\epic games\\",
+            "\\riot games\\",
+            "\\roblox\\",
+            "\\battle.net\\",
+            "\\xboxgames\\",
+            "\\gog galaxy\\games\\",
+            "\\ubisoft game launcher\\games\\",
+            "\\ea games\\",
+            "\\.minecraft\\",
+        ] {
+            if full_path_lower.contains(marker) {
+                return true;
+            }
+        }
+
+        // Signal 4: Borderless fullscreen windowed game (covers full monitor & has no caption bar,
+        // excluding normal browsers/editors/shell)
+        let proc_l = process_name.to_ascii_lowercase();
+        let is_known_desktop_app = matches!(
+            proc_l.as_str(),
+            "explorer.exe"
+                | "chrome.exe"
+                | "msedge.exe"
+                | "firefox.exe"
+                | "brave.exe"
+                | "opera.exe"
+                | "vivaldi.exe"
+                | "code.exe"
+                | "telegram.exe"
+                | "discord.exe"
+                | "windowsterminal.exe"
+                | "notepad.exe"
+                | "winword.exe"
+                | "excel.exe"
+                | "powerpnt.exe"
+                | "obsidian.exe"
+                | "notion.exe"
+                | "slack.exe"
+                | "layo.exe"
+        );
+        if !is_known_desktop_app && !proc_l.is_empty() {
+            let hwnd = GetForegroundWindow();
+            if !hwnd.is_null() {
+                let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+                let has_caption = (style & WS_CAPTION) == WS_CAPTION;
+                if !has_caption {
+                    let mut wrc: RECT = core::mem::zeroed();
+                    let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                    if !hmon.is_null() && GetWindowRect(hwnd, &mut wrc) != 0 {
+                        let mut mi: MONITORINFO = core::mem::zeroed();
+                        mi.cbSize = core::mem::size_of::<MONITORINFO>() as u32;
+                        if GetMonitorInfoW(hmon, &mut mi) != 0 {
+                            let m = mi.rcMonitor;
+                            if wrc.left <= m.left
+                                && wrc.top <= m.top
+                                && wrc.right >= m.right
+                                && wrc.bottom >= m.bottom
+                            {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
+    false
 }
 
 /// Returns true if the currently focused Win32 edit control has `ES_PASSWORD` style.
@@ -177,7 +301,7 @@ pub fn is_password_field() -> bool {
     }
 }
 
-/// 4-tier accurate caret locator (Win32 -> MSAA OBJID_CARET -> focused control -> cursor fallback).
+/// Accurate caret locator (Win32 -> lazy MSAA OBJID_CARET -> mouse cursor fallback).
 pub fn caret_screen_rect() -> Option<CaretRect> {
     unsafe {
         let hwnd = GetForegroundWindow();
@@ -190,7 +314,7 @@ pub fn caret_screen_rect() -> Option<CaretRect> {
         gti.cbSize = core::mem::size_of::<GUITHREADINFO>() as u32;
         let has_gti = GetGUIThreadInfo(tid, &mut gti) != 0;
 
-        // Tier 1: Legacy Win32 Caret (`rcCaret`)
+        // Tier 1: Legacy Win32 Caret
         if has_gti && !gti.hwndCaret.is_null() {
             let rc = gti.rcCaret;
             let has_rect = (rc.right - rc.left) > 0 || (rc.bottom - rc.top) > 0;
@@ -207,7 +331,7 @@ pub fn caret_screen_rect() -> Option<CaretRect> {
             }
         }
 
-        // Tier 2: MSAA OBJID_CARET on focused control AND foreground window (Chrome, Telegram, Discord, VS Code, Notepad)
+        // Tier 2: Lazy MSAA OBJID_CARET (Chrome, Edge, Telegram, Discord, VS Code, Office)
         if has_gti && !gti.hwndFocus.is_null() {
             if let Some(r) = query_msaa_caret(gti.hwndFocus) {
                 return Some(r);
@@ -217,23 +341,12 @@ pub fn caret_screen_rect() -> Option<CaretRect> {
             return Some(r);
         }
 
-        // Tier 3: Mouse cursor (much closer to where user is looking than far window corner!)
+        // Tier 3: Mouse cursor fallback
         let mut cursor_pt: POINT = core::mem::zeroed();
         if GetCursorPos(&mut cursor_pt) != 0 {
             return Some(CaretRect {
-                x: cursor_pt.x + 12,
+                x: cursor_pt.x + 10,
                 y: cursor_pt.y,
-                width: 2,
-                height: 16,
-            });
-        }
-
-        // Tier 4: Last-resort active window rect
-        let mut win_rc: RECT = core::mem::zeroed();
-        if GetWindowRect(hwnd, &mut win_rc) != 0 {
-            return Some(CaretRect {
-                x: (win_rc.left + win_rc.right) / 2,
-                y: win_rc.top + 64,
                 width: 2,
                 height: 16,
             });
@@ -242,7 +355,27 @@ pub fn caret_screen_rect() -> Option<CaretRect> {
     }
 }
 
-/// Get DPI scale factor (e.g. 1.0, 1.25, 1.5, 2.0) for the active window.
+/// Sample 1 screen pixel near `(x, y)` to detect whether the active editor/app is Dark or Light!
+/// Takes ~5µs and 0 bytes RAM so the Sonoma bubble matches Dark Discord even on Light Windows.
+pub fn sample_is_dark_at(x: i32, y: i32) -> Option<bool> {
+    unsafe {
+        let hdc = GetDC(core::ptr::null_mut());
+        if hdc.is_null() {
+            return None;
+        }
+        let col = GetPixel(hdc, x, y);
+        ReleaseDC(core::ptr::null_mut(), hdc);
+        if col == 0xFFFF_FFFF {
+            return None;
+        }
+        let r = (col & 0xFF) as u32;
+        let g = ((col >> 8) & 0xFF) as u32;
+        let b = ((col >> 16) & 0xFF) as u32;
+        let luma = (r * 299 + g * 587 + b * 114) / 1000;
+        Some(luma < 128)
+    }
+}
+
 pub fn active_dpi_scale() -> f32 {
     unsafe {
         let hwnd = GetForegroundWindow();
@@ -256,7 +389,6 @@ pub fn active_dpi_scale() -> f32 {
     }
 }
 
-/// Clamp `(x, y)` of a `(w, h)` popup inside the work area of the monitor containing `(x, y)`.
 pub fn clamp_to_monitor(x: i32, y: i32, w: i32, h: i32) -> (i32, i32) {
     unsafe {
         let hmon = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);

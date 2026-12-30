@@ -1,12 +1,20 @@
-//! Minimal native Win32 System Tray icon (`Shell_NotifyIconW`), context menu, and HKCU Run autostart.
-//! Left-click / double-click opens Settings immediately; right-click opens quick menu.
+//! Crisp High-DPI Windows System Tray icon (`Shell_NotifyIconW`) with:
+//! - True 32-bit BGRA DIBSection / PE `.ico` resource icon (never blank on Windows 11 High-DPI!)
+//! - `TaskbarCreated` message handler so Explorer restarts never drop the tray icon
+//! - Localized right-click menu matching OS/config language (`ru`, `uk`, `en`, etc.)
+//! - Left-click / double-click immediately opens Settings with current session stats
 
+use crate::windows::context::system_ui_lang;
 use layo_core::config::Config;
 use layo_core::rules::SwitchMode;
 use std::cell::RefCell;
 use std::process::Command;
+use std::sync::atomic::{AtomicU32, Ordering};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};
+use windows_sys::Win32::Graphics::Gdi::{
+    CreateBitmap, CreateDIBSection, DeleteObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+    DIB_RGB_COLORS,
+};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Registry::{
     RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW, HKEY_CURRENT_USER, KEY_WRITE,
@@ -18,9 +26,11 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
-    DestroyIcon, DestroyMenu, GetCursorPos, PostQuitMessage, RegisterClassW, SetForegroundWindow,
-    TrackPopupMenu, HICON, ICONINFO, MF_CHECKED, MF_SEPARATOR, MF_STRING, TPM_BOTTOMALIGN,
-    TPM_LEFTALIGN, WM_APP, WM_COMMAND, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
+    DestroyIcon, DestroyMenu, GetCursorPos, GetSystemMetrics, LoadImageW, PostQuitMessage,
+    RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, TrackPopupMenu, HICON, ICONINFO,
+    IMAGE_ICON, LR_DEFAULTCOLOR, MF_CHECKED, MF_SEPARATOR, MF_STRING, SM_CXSMICON, SM_CYSMICON,
+    TPM_BOTTOMALIGN, TPM_LEFTALIGN, WM_APP, WM_COMMAND, WM_LBUTTONDBLCLK, WM_LBUTTONUP,
+    WM_RBUTTONUP, WNDCLASSW,
 };
 
 pub const WM_TRAY_ICON: u32 = WM_APP + 1;
@@ -34,9 +44,24 @@ pub const CMD_OPEN_CONFIG: usize = 1006;
 pub const CMD_TOGGLE_AUTOSTART: usize = 1007;
 pub const CMD_EXIT: usize = 1008;
 
+const ICON_ACTIVE_RGBA: &[u8] = include_bytes!("../../../../assets/layo_32.rgba");
+const ICON_PAUSED_RGBA: &[u8] = include_bytes!("../../../../assets/layo_paused_32.rgba");
+
+static WM_TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
+
 thread_local! {
     static TRAY_CALLBACK: RefCell<Option<Box<dyn FnMut(usize)>>> = RefCell::new(None);
-    static TRAY_STATE_FN: RefCell<Option<Box<dyn Fn() -> (bool, SwitchMode, bool)>>> = RefCell::new(None);
+    static TRAY_STATE_FN: RefCell<Option<Box<dyn Fn() -> TrayMenuState>>> = RefCell::new(None);
+    static TRAY_READD_FN: RefCell<Option<Box<dyn Fn()>>> = RefCell::new(None);
+}
+
+#[derive(Clone, Debug)]
+pub struct TrayMenuState {
+    pub enabled: bool,
+    pub mode: SwitchMode,
+    pub autostart: bool,
+    pub ui_lang: String,
+    pub fixed_count: u32,
 }
 
 pub struct TrayIcon {
@@ -49,12 +74,15 @@ impl TrayIcon {
     pub fn create<F, S>(on_command: F, state_fn: S) -> Option<Self>
     where
         F: FnMut(usize) + 'static,
-        S: Fn() -> (bool, SwitchMode, bool) + 'static,
+        S: Fn() -> TrayMenuState + 'static,
     {
         TRAY_CALLBACK.with(|c| *c.borrow_mut() = Some(Box::new(on_command)));
         TRAY_STATE_FN.with(|s| *s.borrow_mut() = Some(Box::new(state_fn)));
 
         unsafe {
+            let msg_name: Vec<u16> = "TaskbarCreated\0".encode_utf16().collect();
+            WM_TASKBAR_CREATED.store(RegisterWindowMessageW(msg_name.as_ptr()), Ordering::Relaxed);
+
             let hinst = GetModuleHandleW(core::ptr::null());
             let class_name: Vec<u16> = "LayoTrayWindowClass\0".encode_utf16().collect();
             let wc = WNDCLASSW {
@@ -89,22 +117,27 @@ impl TrayIcon {
                 return None;
             }
 
-            let icon_active = create_monochrome_tray_icon(false);
-            let icon_paused = create_monochrome_tray_icon(true);
+            // Load crisp multi-DPI icon from embedded PE resource ID 1, with 32-bit DIBSection fallback
+            let cx = GetSystemMetrics(SM_CXSMICON).max(16);
+            let cy = GetSystemMetrics(SM_CYSMICON).max(16);
+            let pe_icon = LoadImageW(hinst, 1 as *const u16, IMAGE_ICON, cx, cy, LR_DEFAULTCOLOR) as HICON;
+            let icon_active = if !pe_icon.is_null() {
+                pe_icon
+            } else {
+                create_dib_icon_32(ICON_ACTIVE_RGBA)
+            };
+            let icon_paused = create_dib_icon_32(ICON_PAUSED_RGBA);
 
-            let mut nid: NOTIFYICONDATAW = core::mem::zeroed();
-            nid.cbSize = core::mem::size_of::<NOTIFYICONDATAW>() as u32;
-            nid.hWnd = hwnd;
-            nid.uID = 1;
-            nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
-            nid.uCallbackMessage = WM_TRAY_ICON;
-            nid.hIcon = icon_active;
+            add_tray_icon(hwnd, icon_active, "Layo");
 
-            let tip: Vec<u16> = "Layo — Click for Settings".encode_utf16().collect();
-            let copy_len = tip.len().min(nid.szTip.len() - 1);
-            nid.szTip[..copy_len].copy_from_slice(&tip[..copy_len]);
+            let hwnd_copy = hwnd;
+            let icon_copy = icon_active;
+            TRAY_READD_FN.with(|r| {
+                *r.borrow_mut() = Some(Box::new(move || {
+                    add_tray_icon(hwnd_copy, icon_copy, "Layo");
+                }));
+            });
 
-            Shell_NotifyIconW(NIM_ADD, &nid);
             Some(Self {
                 hwnd,
                 icon_active,
@@ -121,17 +154,29 @@ impl TrayIcon {
             nid.uID = 1;
             nid.uFlags = NIF_ICON | NIF_TIP;
             nid.hIcon = if paused { self.icon_paused } else { self.icon_active };
-            let tip_str = if paused {
-                "Layo (Paused) — Click for Settings"
-            } else {
-                "Layo (Active) — Click for Settings"
-            };
+            let tip_str = if paused { "Layo (Paused)" } else { "Layo" };
             let tip: Vec<u16> = tip_str.encode_utf16().collect();
             let copy_len = tip.len().min(nid.szTip.len() - 1);
             nid.szTip[..copy_len].copy_from_slice(&tip[..copy_len]);
             Shell_NotifyIconW(NIM_MODIFY, &nid);
         }
     }
+}
+
+unsafe fn add_tray_icon(hwnd: HWND, hicon: HICON, tooltip: &str) {
+    let mut nid: NOTIFYICONDATAW = core::mem::zeroed();
+    nid.cbSize = core::mem::size_of::<NOTIFYICONDATAW>() as u32;
+    nid.hWnd = hwnd;
+    nid.uID = 1;
+    nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+    nid.uCallbackMessage = WM_TRAY_ICON;
+    nid.hIcon = hicon;
+
+    let tip: Vec<u16> = tooltip.encode_utf16().collect();
+    let copy_len = tip.len().min(nid.szTip.len() - 1);
+    nid.szTip[..copy_len].copy_from_slice(&tip[..copy_len]);
+
+    Shell_NotifyIconW(NIM_ADD, &nid);
 }
 
 impl Drop for TrayIcon {
@@ -152,41 +197,60 @@ impl Drop for TrayIcon {
     }
 }
 
-pub fn spawn_settings_window() {
+pub fn spawn_settings_window(fixed_count: u32) {
     if let Ok(exe) = std::env::current_exe() {
-        let _ = Command::new(exe).arg("--settings").spawn();
+        let _ = Command::new(exe)
+            .arg("--settings")
+            .arg("--fixed-count")
+            .arg(fixed_count.to_string())
+            .spawn();
     }
 }
 
-unsafe fn create_monochrome_tray_icon(paused: bool) -> HICON {
-    let mut color_pixels = [0u32; 16 * 16];
-    let mut mask_bits = [0u8; 32];
+/// Create a true 32-bit BGRA alpha-blended `HICON` from a 32×32 RGBA slice using `CreateDIBSection`.
+unsafe fn create_dib_icon_32(rgba: &[u8]) -> HICON {
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: core::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: 32,
+            biHeight: -32, // top-down DIB
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB as u32,
+            biSizeImage: 0,
+            biXPelsPerMeter: 0,
+            biYPelsPerMeter: 0,
+            biClrUsed: 0,
+            biClrImportant: 0,
+        },
+        bmiColors: [core::mem::zeroed()],
+    };
 
-    let bg = if paused { 0xFF52_525B } else { 0xFF18_181B };
-    let fg = if paused { 0xFFA1_A1AA } else { 0xFFFF_FFFF };
-
-    for y in 0..16usize {
-        for x in 0..16usize {
-            let in_rounded_box = !(x == 0 && y == 0)
-                && !(x == 15 && y == 0)
-                && !(x == 0 && y == 15)
-                && !(x == 15 && y == 15);
-            let is_l_glyph = (x >= 4 && x <= 6 && y >= 3 && y <= 12)
-                || (x >= 4 && x <= 11 && y >= 10 && y <= 12);
-
-            if !in_rounded_box {
-                color_pixels[y * 16 + x] = 0x0000_0000;
-                mask_bits[y * 2 + (x / 8)] |= 1 << (7 - (x % 8));
-            } else if is_l_glyph {
-                color_pixels[y * 16 + x] = fg;
-            } else {
-                color_pixels[y * 16 + x] = bg;
-            }
-        }
+    let mut bits: *mut core::ffi::c_void = core::ptr::null_mut();
+    let hbm_color = CreateDIBSection(
+        core::ptr::null_mut(),
+        &bmi,
+        DIB_RGB_COLORS,
+        &mut bits,
+        core::ptr::null_mut(),
+        0,
+    );
+    if hbm_color.is_null() || bits.is_null() {
+        return core::ptr::null_mut();
     }
 
-    let hbm_color = CreateBitmap(16, 16, 1, 32, color_pixels.as_ptr() as *const core::ffi::c_void);
-    let hbm_mask = CreateBitmap(16, 16, 1, 1, mask_bits.as_ptr() as *const core::ffi::c_void);
+    let dst = core::slice::from_raw_parts_mut(bits as *mut u8, 32 * 32 * 4);
+    for i in 0..(32 * 32) {
+        let o = i * 4;
+        // RGBA -> BGRA
+        dst[o] = rgba[o + 2];
+        dst[o + 1] = rgba[o + 1];
+        dst[o + 2] = rgba[o];
+        dst[o + 3] = rgba[o + 3];
+    }
+
+    let mask_zero = [0u8; 32 * 4];
+    let hbm_mask = CreateBitmap(32, 32, 1, 1, mask_zero.as_ptr() as *const core::ffi::c_void);
     let info = ICONINFO {
         fIcon: 1,
         xHotspot: 0,
@@ -206,11 +270,24 @@ unsafe extern "system" fn tray_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    let tb_msg = WM_TASKBAR_CREATED.load(Ordering::Relaxed);
+    if tb_msg != 0 && msg == tb_msg {
+        TRAY_READD_FN.with(|r| {
+            if let Some(f) = r.borrow().as_ref() {
+                f();
+            }
+        });
+        return 0;
+    }
+
     match msg {
         WM_TRAY_ICON => {
             let ev = lparam as u32;
             if ev == WM_LBUTTONUP || ev == WM_LBUTTONDBLCLK {
-                spawn_settings_window();
+                let cnt = TRAY_STATE_FN
+                    .with(|s| s.borrow().as_ref().map(|f| f().fixed_count))
+                    .unwrap_or(0);
+                spawn_settings_window(cnt);
             } else if ev == WM_RBUTTONUP {
                 show_context_menu(hwnd);
             }
@@ -219,7 +296,12 @@ unsafe extern "system" fn tray_wnd_proc(
         WM_COMMAND => {
             let cmd = wparam & 0xFFFF;
             match cmd {
-                CMD_OPEN_SETTINGS => spawn_settings_window(),
+                CMD_OPEN_SETTINGS => {
+                    let cnt = TRAY_STATE_FN
+                        .with(|s| s.borrow().as_ref().map(|f| f().fixed_count))
+                        .unwrap_or(0);
+                    spawn_settings_window(cnt);
+                }
                 CMD_OPEN_CONFIG => {
                     let path = Config::config_path();
                     if !path.exists() {
@@ -242,13 +324,71 @@ unsafe extern "system" fn tray_wnd_proc(
     }
 }
 
+fn resolved_lang(ui_lang: &str) -> &str {
+    if ui_lang.eq_ignore_ascii_case("auto") || ui_lang.is_empty() {
+        system_ui_lang()
+    } else {
+        ui_lang
+    }
+}
+
 unsafe fn show_context_menu(hwnd: HWND) {
-    let (enabled, mode, autostart) = TRAY_STATE_FN.with(|s| {
-        s.borrow()
-            .as_ref()
-            .map(|f| f())
-            .unwrap_or((true, SwitchMode::AutoFix, false))
-    });
+    let st = TRAY_STATE_FN
+        .with(|s| s.borrow().as_ref().map(|f| f()))
+        .unwrap_or(TrayMenuState {
+            enabled: true,
+            mode: SwitchMode::AutoFix,
+            autostart: false,
+            ui_lang: "auto".into(),
+            fixed_count: 0,
+        });
+
+    let lang = resolved_lang(&st.ui_lang);
+    let (
+        s_settings,
+        s_active,
+        s_paused,
+        s_auto,
+        s_notify,
+        s_manual,
+        s_config,
+        s_autostart,
+        s_exit,
+    ) = match lang {
+        "ru" => (
+            "Открыть настройки...",
+            "Layo активен",
+            "Layo на паузе",
+            "Режим: Автоисправление",
+            "Режим: Только переключение",
+            "Режим: Только по хоткею",
+            "Открыть config.toml",
+            "Запускать с Windows",
+            "Выход",
+        ),
+        "uk" => (
+            "Відкрити налаштування...",
+            "Layo активний",
+            "Layo на паузі",
+            "Режим: Автовиправлення",
+            "Режим: Тільки перемикання",
+            "Режим: Тільки гаряча клавіша",
+            "Відкрити config.toml",
+            "Запускати з Windows",
+            "Вихід",
+        ),
+        _ => (
+            "Open Settings...",
+            "Layo Active",
+            "Layo Paused",
+            "Mode: Auto-Fix",
+            "Mode: Switch & Notify",
+            "Mode: Manual Hotkey Only",
+            "Edit config.toml",
+            "Start with Windows",
+            "Exit Layo",
+        ),
+    };
 
     let menu = CreatePopupMenu();
     let add_item = |id: usize, text: &str, checked: bool| {
@@ -257,22 +397,22 @@ unsafe fn show_context_menu(hwnd: HWND) {
         AppendMenuW(menu, flags, id, wide.as_ptr());
     };
 
-    add_item(CMD_OPEN_SETTINGS, "Open Settings...", false);
+    add_item(CMD_OPEN_SETTINGS, s_settings, false);
     AppendMenuW(menu, MF_SEPARATOR, 0, core::ptr::null());
     add_item(
         CMD_TOGGLE_ENABLED,
-        if enabled { "Layo Active" } else { "Layo Paused" },
-        enabled,
+        if st.enabled { s_active } else { s_paused },
+        st.enabled,
     );
     AppendMenuW(menu, MF_SEPARATOR, 0, core::ptr::null());
-    add_item(CMD_MODE_AUTO, "Mode: Auto-Fix", mode == SwitchMode::AutoFix);
-    add_item(CMD_MODE_NOTIFY, "Mode: Switch & Notify", mode == SwitchMode::SwitchNotify);
-    add_item(CMD_MODE_MANUAL, "Mode: Manual Hotkey Only", mode == SwitchMode::ManualOnly);
+    add_item(CMD_MODE_AUTO, s_auto, st.mode == SwitchMode::AutoFix);
+    add_item(CMD_MODE_NOTIFY, s_notify, st.mode == SwitchMode::SwitchNotify);
+    add_item(CMD_MODE_MANUAL, s_manual, st.mode == SwitchMode::ManualOnly);
     AppendMenuW(menu, MF_SEPARATOR, 0, core::ptr::null());
-    add_item(CMD_OPEN_CONFIG, "Edit config.toml", false);
-    add_item(CMD_TOGGLE_AUTOSTART, "Start with Windows", autostart);
+    add_item(CMD_OPEN_CONFIG, s_config, false);
+    add_item(CMD_TOGGLE_AUTOSTART, s_autostart, st.autostart);
     AppendMenuW(menu, MF_SEPARATOR, 0, core::ptr::null());
-    add_item(CMD_EXIT, "Exit Layo", false);
+    add_item(CMD_EXIT, s_exit, false);
 
     let mut pt: POINT = core::mem::zeroed();
     GetCursorPos(&mut pt);

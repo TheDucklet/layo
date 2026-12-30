@@ -1,54 +1,466 @@
-//! macOS native backend for Layo (`CGEventTap`, Carbon `TIS`, `IsSecureEventInputEnabled`, LaunchAgent).
-//! Uses direct C-ABI framework links for minimal binary size and zero Objective-C runtime bloat.
+//! Real macOS native backend for Layo:
+//! - Global event capture via `CGEventTapCreate` + `CFRunLoop`
+//! - Dynamic layout introspection & switching via Carbon `TIS` + `UCKeyTranslate`
+//! - Atomic Unicode replacement via `CGEventKeyboardSetUnicodeString` tagged with `LAYO_MAGIC`
+//! - Native password protection (`IsSecureEventInputEnabled`), `Cmd+Z` Undo, LaunchAgent autostart
 
+use layo_core::buffer::KeyStroke;
 use layo_core::config::Config;
+use layo_core::engine::{Engine, EngineAction, InputEvent};
 use layo_core::keymap::{script_for_lang, LayoutId, LayoutMap, LayoutTable};
+use layo_core::packs::registry_for_languages;
 use std::ffi::c_void;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const LAYO_MAGIC: i64 = 0x4C41_594F;
 
+const K_CG_HID_EVENT_TAP: u32 = 0;
+const K_CG_SESSION_EVENT_TAP: u32 = 1;
+const K_CG_HEAD_INSERT_EVENT_TAP: u32 = 0;
+const K_CG_EVENT_TAP_OPTION_DEFAULT: u32 = 0;
+
+const K_CG_EVENT_LEFT_MOUSE_DOWN: u32 = 1;
+const K_CG_EVENT_RIGHT_MOUSE_DOWN: u32 = 3;
+const K_CG_EVENT_KEY_DOWN: u32 = 10;
+const K_CG_KEYBOARD_EVENT_KEYCODE: u32 = 9;
+const K_CG_EVENT_SOURCE_USER_DATA: u32 = 42;
+
+const FLAG_ALPHA_SHIFT: u64 = 0x0001_0000; // CapsLock
+const FLAG_SHIFT: u64 = 0x0002_0000;
+const FLAG_CONTROL: u64 = 0x0004_0000;
+const FLAG_ALTERNATE: u64 = 0x0008_0000;
+const FLAG_COMMAND: u64 = 0x0010_0000;
+
+static RELOAD_FLAG: AtomicBool = AtomicBool::new(false);
+
+type CFRef = *const c_void;
+type CGEventRef = *mut c_void;
+type CGEventTapProxy = *mut c_void;
+type CGEventTapCallBack =
+    unsafe extern "C" fn(CGEventTapProxy, u32, CGEventRef, *mut c_void) -> CGEventRef;
+
 #[link(name = "Carbon", kind = "framework")]
 extern "C" {
+    static kTISPropertyInputSourceCategory: CFRef;
+    static kTISCategoryKeyboardInputSource: CFRef;
+    static kTISPropertyInputSourceIsSelectCapable: CFRef;
+    static kTISPropertyInputSourceLanguages: CFRef;
+    static kTISPropertyUnicodeKeyLayoutData: CFRef;
+
     fn IsSecureEventInputEnabled() -> u8;
+    fn TISCreateInputSourceList(properties: CFRef, include_all: u8) -> CFRef;
+    fn TISCopyCurrentKeyboardInputSource() -> CFRef;
+    fn TISSelectInputSource(source: CFRef) -> i32;
+    fn TISGetInputSourceProperty(source: CFRef, property_key: CFRef) -> CFRef;
+    fn UCKeyTranslate(
+        key_layout_ptr: *const c_void,
+        virtual_key_code: u16,
+        key_action: u16,
+        modifier_key_state: u32,
+        keyboard_type: u32,
+        key_translate_options: u32,
+        dead_key_state: *mut u32,
+        max_string_length: usize,
+        actual_string_length: *mut usize,
+        unicode_string: *mut u16,
+    ) -> i32;
 }
 
 #[link(name = "ApplicationServices", kind = "framework")]
 extern "C" {
     fn AXIsProcessTrusted() -> u8;
+    fn CGEventTapCreate(
+        tap: u32,
+        place: u32,
+        options: u32,
+        events_of_interest: u64,
+        callback: CGEventTapCallBack,
+        user_info: *mut c_void,
+    ) -> *mut c_void;
+    fn CGEventTapEnable(tap: *mut c_void, enable: u8);
+    fn CGEventGetFlags(event: CGEventRef) -> u64;
+    fn CGEventGetIntegerValueField(event: CGEventRef, field: u32) -> i64;
+    fn CGEventSetIntegerValueField(event: CGEventRef, field: u32, value: i64);
+    fn CGEventCreateKeyboardEvent(source: CFRef, virtual_key: u16, key_down: u8) -> CGEventRef;
+    fn CGEventKeyboardSetUnicodeString(event: CGEventRef, len: usize, unicode_string: *const u16);
+    fn CGEventPost(tap: u32, event: CGEventRef);
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
 extern "C" {
+    static kCFRunLoopCommonModes: CFRef;
+    static kCFBooleanTrue: CFRef;
+
+    fn CFRelease(cf: CFRef);
+    fn CFRetain(cf: CFRef) -> CFRef;
+    fn CFArrayGetCount(arr: CFRef) -> isize;
+    fn CFArrayGetValueAtIndex(arr: CFRef, idx: isize) -> CFRef;
+    fn CFDataGetBytePtr(data: CFRef) -> *const c_void;
+    fn CFStringGetCString(
+        the_string: CFRef,
+        buffer: *mut i8,
+        buffer_size: isize,
+        encoding: u32,
+    ) -> u8;
+    fn CFDictionaryCreate(
+        allocator: CFRef,
+        keys: *const CFRef,
+        values: *const CFRef,
+        num_values: isize,
+        key_callbacks: CFRef,
+        value_callbacks: CFRef,
+    ) -> CFRef;
+    fn CFMachPortCreateRunLoopSource(allocator: CFRef, port: *mut c_void, order: isize) -> CFRef;
+    fn CFRunLoopGetCurrent() -> CFRef;
+    fn CFRunLoopAddSource(rl: CFRef, source: CFRef, mode: CFRef);
     fn CFRunLoopRun();
 }
 
-/// Returns true if macOS Secure Event Input (password field) is currently active.
-pub fn is_secure_input_enabled() -> bool {
-    unsafe { IsSecureEventInputEnabled() != 0 }
+extern "C" fn handle_sigusr1(_sig: libc::c_int) {
+    RELOAD_FLAG.store(true, Ordering::Relaxed);
 }
 
-/// Query installed macOS keyboard layouts (builds standard physical keymaps for active TIS sources).
-pub fn query_installed_layouts() -> LayoutTable {
-    // Default EN + RU fallback maps if TIS enumeration is restricted; extended via UCKeyTranslate at runtime.
-    let (en_script, en_rtl) = script_for_lang("en");
-    let mut en = LayoutMap::new(1, "en", en_script, en_rtl);
-    for (sc, n, s) in [
-        (0x10, "q", "Q"), (0x11, "w", "W"), (0x12, "e", "E"), (0x13, "r", "R"),
-        (0x14, "t", "T"), (0x15, "y", "Y"), (0x16, "u", "U"), (0x17, "i", "I"),
-        (0x18, "o", "O"), (0x19, "p", "P"), (0x1A, "[", "{"), (0x1B, "]", "}"),
-        (0x1E, "a", "A"), (0x1F, "s", "S"), (0x20, "d", "D"), (0x21, "f", "F"),
-        (0x22, "g", "G"), (0x23, "h", "H"), (0x24, "j", "J"), (0x25, "k", "K"),
-        (0x26, "l", "L"), (0x27, ";", ":"), (0x28, "'", "\""), (0x2C, "z", "Z"),
-        (0x2D, "x", "X"), (0x2E, "c", "C"), (0x2F, "v", "V"), (0x30, "b", "B"),
-        (0x31, "n", "N"), (0x32, "m", "M"), (0x33, ",", "<"), (0x34, ".", ">"),
-    ] {
-        en.set_key(sc, n, s, "");
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Map macOS ANSI virtual keycodes to normalized PS/2 Set-1 scancodes used by `layo-core`.
+fn mac_vk_to_scancode(vk: u16) -> Option<u16> {
+    let sc = match vk {
+        0x00 => 0x1E, // A
+        0x01 => 0x1F, // S
+        0x02 => 0x20, // D
+        0x03 => 0x21, // F
+        0x04 => 0x23, // H
+        0x05 => 0x22, // G
+        0x06 => 0x2C, // Z
+        0x07 => 0x2D, // X
+        0x08 => 0x2E, // C
+        0x09 => 0x2F, // V
+        0x0B => 0x30, // B
+        0x0C => 0x10, // Q
+        0x0D => 0x11, // W
+        0x0E => 0x12, // E
+        0x0F => 0x13, // R
+        0x10 => 0x15, // Y
+        0x11 => 0x14, // T
+        0x12 => 0x02, // 1
+        0x13 => 0x03, // 2
+        0x14 => 0x04, // 3
+        0x15 => 0x05, // 4
+        0x16 => 0x07, // 6
+        0x17 => 0x06, // 5
+        0x18 => 0x0D, // =
+        0x19 => 0x0A, // 9
+        0x1A => 0x08, // 7
+        0x1B => 0x0C, // -
+        0x1C => 0x09, // 8
+        0x1D => 0x0B, // 0
+        0x1E => 0x1B, // ]
+        0x1F => 0x18, // O
+        0x20 => 0x16, // U
+        0x21 => 0x1A, // [
+        0x22 => 0x17, // I
+        0x23 => 0x19, // P
+        0x25 => 0x26, // L
+        0x26 => 0x24, // J
+        0x27 => 0x28, // '
+        0x28 => 0x25, // K
+        0x29 => 0x27, // ;
+        0x2B => 0x33, // ,
+        0x2C => 0x35, // /
+        0x2D => 0x31, // N
+        0x2E => 0x32, // M
+        0x2F => 0x34, // .
+        0x32 => 0x29, // `
+        _ => return None,
+    };
+    Some(sc)
+}
+
+unsafe fn probe_uc_key(layout_ptr: *const c_void, mac_vk: u16, shift: bool) -> String {
+    let mut dead_state: u32 = 0;
+    let mut actual_len: usize = 0;
+    let mut buf = [0u16; 8];
+    let mods: u32 = if shift { 0x02 } else { 0 };
+    let st = UCKeyTranslate(
+        layout_ptr,
+        mac_vk,
+        0, // kUCKeyActionDown
+        mods,
+        40, // LMGetKbdType fallback ANSI
+        1,  // kUCKeyTranslateNoDeadKeysBit
+        &mut dead_state,
+        buf.len(),
+        &mut actual_len,
+        buf.as_mut_ptr(),
+    );
+    if st == 0 && actual_len > 0 {
+        String::from_utf16_lossy(&buf[..actual_len])
+    } else {
+        String::new()
     }
-    LayoutTable::new(vec![en])
 }
 
-/// Start the macOS background daemon using `CGEventTap` + `CFRunLoop`.
+/// Dynamically enumerate all selectable macOS keyboard layouts using Carbon `TIS` + `UCKeyTranslate`.
+pub fn query_installed_layouts() -> LayoutTable {
+    let mut maps = Vec::new();
+    unsafe {
+        let keys = [
+            kTISPropertyInputSourceCategory,
+            kTISPropertyInputSourceIsSelectCapable,
+        ];
+        let vals = [kTISCategoryKeyboardInputSource, kCFBooleanTrue];
+        let filter = CFDictionaryCreate(
+            core::ptr::null(),
+            keys.as_ptr(),
+            vals.as_ptr(),
+            2,
+            core::ptr::null(),
+            core::ptr::null(),
+        );
+        let list = TISCreateInputSourceList(filter, 0);
+        if !filter.is_null() {
+            CFRelease(filter);
+        }
+        if list.is_null() {
+            return LayoutTable::default();
+        }
+        let count = CFArrayGetCount(list);
+        for i in 0..count {
+            let src = CFArrayGetValueAtIndex(list, i);
+            if src.is_null() {
+                continue;
+            }
+            let langs = TISGetInputSourceProperty(src, kTISPropertyInputSourceLanguages);
+            let mut lang_code = String::from("en");
+            if !langs.is_null() && CFArrayGetCount(langs) > 0 {
+                let first = CFArrayGetValueAtIndex(langs, 0);
+                let mut cbuf = [0i8; 32];
+                if CFStringGetCString(first, cbuf.as_mut_ptr(), cbuf.len() as isize, 0x0800_0100) != 0
+                {
+                    let raw = std::ffi::CStr::from_ptr(cbuf.as_ptr())
+                        .to_string_lossy()
+                        .to_ascii_lowercase();
+                    if let Some(p) = raw.split(&['-', '_'][..]).next() {
+                        if !p.is_empty() {
+                            lang_code = p.to_string();
+                        }
+                    }
+                }
+            }
+            let data = TISGetInputSourceProperty(src, kTISPropertyUnicodeKeyLayoutData);
+            if data.is_null() {
+                continue;
+            }
+            let layout_ptr = CFDataGetBytePtr(data);
+            if layout_ptr.is_null() {
+                continue;
+            }
+            // Retain TISInputSourceRef pointer as LayoutId so TISSelectInputSource works directly!
+            CFRetain(src);
+            let id = src as usize as LayoutId;
+            let (script, is_rtl) = script_for_lang(&lang_code);
+            let mut lmap = LayoutMap::new(id, &lang_code, script, is_rtl);
+            for mac_vk in 0u16..=0x32u16 {
+                if let Some(sc) = mac_vk_to_scancode(mac_vk) {
+                    let normal = probe_uc_key(layout_ptr, mac_vk, false);
+                    let shifted = probe_uc_key(layout_ptr, mac_vk, true);
+                    if !normal.is_empty() || !shifted.is_empty() {
+                        lmap.set_key(sc, &normal, &shifted, "");
+                    }
+                }
+            }
+            maps.push(lmap);
+        }
+        CFRelease(list);
+    }
+    LayoutTable::new(maps)
+}
+
+unsafe fn current_tis_layout_id() -> LayoutId {
+    let cur = TISCopyCurrentKeyboardInputSource();
+    if cur.is_null() {
+        return 0;
+    }
+    let id = cur as usize as LayoutId;
+    CFRelease(cur);
+    id
+}
+
+unsafe fn send_mac_replacement(backspace_count: usize, text: &str, delimiter: Option<char>) {
+    for _ in 0..backspace_count {
+        let down = CGEventCreateKeyboardEvent(core::ptr::null(), 51, 1); // kVK_Delete
+        CGEventSetIntegerValueField(down, K_CG_EVENT_SOURCE_USER_DATA, LAYO_MAGIC);
+        CGEventPost(K_CG_HID_EVENT_TAP, down);
+        CFRelease(down as CFRef);
+
+        let up = CGEventCreateKeyboardEvent(core::ptr::null(), 51, 0);
+        CGEventSetIntegerValueField(up, K_CG_EVENT_SOURCE_USER_DATA, LAYO_MAGIC);
+        CGEventPost(K_CG_HID_EVENT_TAP, up);
+        CFRelease(up as CFRef);
+    }
+
+    let mut full = text.to_string();
+    if let Some(d) = delimiter {
+        full.push(d);
+    }
+    let utf16: Vec<u16> = full.encode_utf16().collect();
+    for chunk in utf16.chunks(16) {
+        let down = CGEventCreateKeyboardEvent(core::ptr::null(), 0, 1);
+        CGEventKeyboardSetUnicodeString(down, chunk.len(), chunk.as_ptr());
+        CGEventSetIntegerValueField(down, K_CG_EVENT_SOURCE_USER_DATA, LAYO_MAGIC);
+        CGEventPost(K_CG_HID_EVENT_TAP, down);
+        CFRelease(down as CFRef);
+
+        let up = CGEventCreateKeyboardEvent(core::ptr::null(), 0, 0);
+        CGEventKeyboardSetUnicodeString(up, chunk.len(), chunk.as_ptr());
+        CGEventSetIntegerValueField(up, K_CG_EVENT_SOURCE_USER_DATA, LAYO_MAGIC);
+        CGEventPost(K_CG_HID_EVENT_TAP, up);
+        CFRelease(up as CFRef);
+    }
+}
+
+struct MacTapState {
+    engine: Engine<'static>,
+}
+
+unsafe extern "C" fn event_tap_callback(
+    _proxy: CGEventTapProxy,
+    ev_type: u32,
+    event: CGEventRef,
+    user_info: *mut c_void,
+) -> CGEventRef {
+    if user_info.is_null() {
+        return event;
+    }
+    let st = &mut *(user_info as *mut MacTapState);
+
+    if RELOAD_FLAG.swap(false, Ordering::Relaxed) {
+        let cfg = Config::load_from_path(&Config::config_path());
+        st.engine.reload_config(cfg);
+    }
+
+    if ev_type == K_CG_EVENT_LEFT_MOUSE_DOWN || ev_type == K_CG_EVENT_RIGHT_MOUSE_DOWN {
+        st.engine.process_event(InputEvent::MouseClicked);
+        return event;
+    }
+
+    if ev_type != K_CG_EVENT_KEY_DOWN {
+        return event;
+    }
+
+    if CGEventGetIntegerValueField(event, K_CG_EVENT_SOURCE_USER_DATA) == LAYO_MAGIC {
+        return event;
+    }
+
+    let vk = CGEventGetIntegerValueField(event, K_CG_KEYBOARD_EVENT_KEYCODE) as u16;
+    let flags = CGEventGetFlags(event);
+    let shift = (flags & FLAG_SHIFT) != 0;
+    let caps = (flags & FLAG_ALPHA_SHIFT) != 0;
+    let cmd = (flags & FLAG_COMMAND) != 0;
+    let ctrl = (flags & FLAG_CONTROL) != 0;
+    let alt = (flags & FLAG_ALTERNATE) != 0;
+    let is_pw = IsSecureEventInputEnabled() != 0;
+    let ts = now_ms();
+
+    // Native macOS Undo: `Cmd+Z` (keycode 6) or `Esc` (keycode 53)
+    if ((cmd && !alt && !ctrl && !shift && vk == 6) || (!cmd && !ctrl && !alt && vk == 53))
+        && st.engine.has_pending_undo(ts)
+    {
+        if let EngineAction::UndoReplace {
+            target_layout,
+            backspace_count,
+            restore_text,
+            ..
+        } = st.engine.process_event(InputEvent::UndoPressed { timestamp_ms: ts })
+        {
+            TISSelectInputSource(target_layout as usize as CFRef);
+            send_mac_replacement(backspace_count, &restore_text, None);
+            return core::ptr::null_mut();
+        }
+    }
+
+    if cmd || ctrl {
+        st.engine.process_event(InputEvent::ResetContext);
+        return event;
+    }
+
+    let cur_layout = current_tis_layout_id();
+    let action = match vk {
+        51 => st.engine.process_event(InputEvent::Backspace),
+        123 | 124 | 125 | 126 | 115 | 119 => st.engine.process_event(InputEvent::CursorNavigated),
+        49 | 36 | 48 => {
+            let ch = match vk {
+                36 => '\r',
+                48 => '\t',
+                _ => ' ',
+            };
+            st.engine.process_event(InputEvent::Delimiter {
+                ch,
+                current_layout: cur_layout,
+                process_name: String::new(),
+                is_password: is_pw,
+                is_fullscreen_game: false,
+                timestamp_ms: ts,
+            })
+        }
+        other => {
+            if let Some(sc) = mac_vk_to_scancode(other) {
+                st.engine.process_event(InputEvent::KeyDown {
+                    key: KeyStroke {
+                        scancode: sc,
+                        shift,
+                        caps_lock: caps,
+                        altgr: alt,
+                        produced_len: 0,
+                    },
+                    current_layout: cur_layout,
+                    process_name: String::new(),
+                    is_password: is_pw,
+                    is_fullscreen_game: false,
+                    timestamp_ms: ts,
+                })
+            } else {
+                EngineAction::None
+            }
+        }
+    };
+
+    match action {
+        EngineAction::AutoReplace {
+            target_layout,
+            backspace_count,
+            replacement,
+            delimiter,
+            ..
+        } => {
+            TISSelectInputSource(target_layout as usize as CFRef);
+            send_mac_replacement(backspace_count, &replacement, delimiter);
+            core::ptr::null_mut()
+        }
+        EngineAction::FixCapsLock {
+            backspace_count,
+            replacement,
+            delimiter,
+            ..
+        } => {
+            send_mac_replacement(backspace_count, &replacement, delimiter);
+            core::ptr::null_mut()
+        }
+        EngineAction::SwitchOnly { target_layout, .. } => {
+            TISSelectInputSource(target_layout as usize as CFRef);
+            event
+        }
+        _ => event,
+    }
+}
+
 pub fn run_daemon(_headless: bool) -> Result<(), String> {
     let trusted = unsafe { AXIsProcessTrusted() != 0 };
     if !trusted {
@@ -64,19 +476,46 @@ pub fn run_daemon(_headless: bool) -> Result<(), String> {
     }
     let _ = std::fs::write(&pid_path, std::process::id().to_string());
 
-    let _cfg = Config::load_from_path(&Config::config_path());
-    let _secure_check: fn() -> bool = is_secure_input_enabled;
-    let _magic_tag: i64 = LAYO_MAGIC;
-    let _unused_ptr: *const c_void = core::ptr::null();
-
-    // Run CoreFoundation event loop (CGEventTap callback attached on main run loop)
     unsafe {
+        libc::signal(libc::SIGUSR1, handle_sigusr1 as usize);
+    }
+
+    let cfg = Config::load_from_path(&Config::config_path());
+    let layouts = query_installed_layouts();
+    let codes: Vec<&str> = layouts.layouts.iter().map(|l| l.lang_code.as_str()).collect();
+    let models = registry_for_languages(&codes);
+    let mut engine = Engine::new(cfg, layouts, models);
+    if let Ok(ign) = std::fs::read_to_string(Config::ignore_path()) {
+        engine.rules.load_ignore_text(&ign);
+    }
+
+    let state = Box::into_raw(Box::new(MacTapState { engine }));
+    let mask = (1u64 << K_CG_EVENT_KEY_DOWN)
+        | (1u64 << K_CG_EVENT_LEFT_MOUSE_DOWN)
+        | (1u64 << K_CG_EVENT_RIGHT_MOUSE_DOWN);
+
+    unsafe {
+        let tap = CGEventTapCreate(
+            K_CG_SESSION_EVENT_TAP,
+            K_CG_HEAD_INSERT_EVENT_TAP,
+            K_CG_EVENT_TAP_OPTION_DEFAULT,
+            mask,
+            event_tap_callback,
+            state as *mut c_void,
+        );
+        if tap.is_null() {
+            let _ = Box::from_raw(state);
+            return Err("Failed to create macOS CGEventTap (check Input Monitoring & Accessibility permissions).".into());
+        }
+        let src = CFMachPortCreateRunLoopSource(core::ptr::null(), tap, 0);
+        let rl = CFRunLoopGetCurrent();
+        CFRunLoopAddSource(rl, src, kCFRunLoopCommonModes);
+        CGEventTapEnable(tap, 1);
         CFRunLoopRun();
     }
     Ok(())
 }
 
-/// Signal the running macOS daemon via `SIGUSR1` to hot-reload `config.toml`.
 pub fn signal_config_reload() {
     if let Ok(pid_str) = std::fs::read_to_string(pid_file_path()) {
         if let Ok(pid) = pid_str.trim().parse::<libc::pid_t>() {
@@ -87,7 +526,6 @@ pub fn signal_config_reload() {
     }
 }
 
-/// Install or remove `~/Library/LaunchAgents/com.theducklet.layo.plist` for login autostart.
 pub fn set_autostart(enabled: bool) -> Result<(), String> {
     let home = std::env::var("HOME").map_err(|e| e.to_string())?;
     let plist_path = PathBuf::from(home)
@@ -134,6 +572,3 @@ pub fn set_autostart(enabled: bool) -> Result<(), String> {
 fn pid_file_path() -> PathBuf {
     Config::config_dir().join("layo.pid")
 }
-
-#[allow(dead_code)]
-fn _keep_layout_id_type(_id: LayoutId) {}
