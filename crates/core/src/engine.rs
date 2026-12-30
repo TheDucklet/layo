@@ -637,8 +637,44 @@ impl<'a> Engine<'a> {
             }
         }
 
-        // 3. Opt-in Smart Mandatory Auto-Hyphen (`где то` -> `где-то`)
-        if self.config.auto_hyphen && mode == SwitchMode::AutoFix && !may_be_mid_word {
+        // 3. Opt-in Smart Mandatory Auto-Hyphen:
+        //    3a. Single merged missing-hyphen words (`чтото` -> `что-то`, `всетаки` -> `все-таки`, `помоему` -> `по-моему`)
+        //    3b. Two-word mandatory hyphen pairs (`что то` -> `что-то`, `где то` -> `где-то`, `из за` -> `из-за`)
+        if self.config.auto_hyphen && mode == SwitchMode::AutoFix {
+            if let Some(joined) =
+                hyphen::check_single_word_missing_hyphen(&cur_map.lang_code, &orig_text)
+            {
+                self.fixed_count = self.fixed_count.saturating_add(1);
+                self.last_undo = Some(UndoRecord {
+                    original_keys: keys.clone(),
+                    original_text: orig_text.clone(),
+                    replaced_text: joined.clone(),
+                    delimiter: Some(ch),
+                    from_layout: current_layout,
+                    from_badge: from_badge.clone(),
+                    to_layout: current_layout,
+                    to_badge: from_badge.clone(),
+                    timestamp_ms,
+                });
+                if ch == ' ' {
+                    self.pending_prev_word = Some(PrevWord {
+                        keys,
+                        text_in_cur: joined.clone(),
+                        bs_len: joined.encode_utf16().count(),
+                        layout_id: current_layout,
+                    });
+                }
+                return EngineAction::AutoReplace {
+                    target_layout: current_layout,
+                    backspace_count: bs_count,
+                    replacement: joined,
+                    delimiter: Some(ch),
+                    from_badge: from_badge.clone(),
+                    to_badge: from_badge,
+                    show_osd: false,
+                };
+            }
+
             if let Some(ref pw) = prev_word {
                 if pw.layout_id == current_layout {
                     if let Some(joined) =
@@ -674,8 +710,10 @@ impl<'a> Engine<'a> {
             }
         }
 
-        // 4. Opt-in Typo Auto-Fix (`првиет` -> `привет`)
-        if self.config.typo_fix && mode == SwitchMode::AutoFix && !may_be_mid_word {
+        // 4. Opt-in Typo Auto-Fix (`поробовал` -> `попробовал`, `начаьт` -> `начать`, `првиет` -> `привет`)
+        //    Works even on the first word after clicking into an empty input box (only guards <= 4 char clicked tails!).
+        let allow_typo_after_click = !may_be_mid_word || orig_text.chars().count() >= 5;
+        if self.config.typo_fix && mode == SwitchMode::AutoFix && allow_typo_after_click {
             if let Some(model) = self.models.get(&cur_map.lang_code) {
                 if let Some(fixed) = typo::suggest_typo_fix(&orig_text, model) {
                     if fixed != orig_text {
@@ -713,7 +751,9 @@ impl<'a> Engine<'a> {
             }
         }
 
-        if ch == ' ' && !may_be_mid_word {
+        // Always record completed word before Space so `что то` -> `что-то` and `z ghbdtn` -> `я привет`
+        // work seamlessly even on the very first phrase after clicking into a chat/editor box!
+        if ch == ' ' {
             self.pending_prev_word = Some(PrevWord {
                 keys,
                 text_in_cur: orig_text,

@@ -43,7 +43,8 @@ fn build_standard_map(group_id: LayoutId, lang: &str) -> LayoutMap {
     let mut m = LayoutMap::new(group_id, lang, script, rtl);
     if lang == "ru" {
         for (sc, n, s) in [
-            (0x0C, "-", "_"), (0x10, "й", "Й"), (0x11, "ц", "Ц"), (0x12, "у", "У"),
+            (0x02, "1", "!"), (0x05, "4", ";"), (0x07, "6", ":"), (0x08, "7", "?"),
+            (0x0A, "9", "("), (0x0B, "0", ")"), (0x0C, "-", "_"), (0x10, "й", "Й"), (0x11, "ц", "Ц"), (0x12, "у", "У"),
             (0x13, "к", "К"), (0x14, "е", "Е"), (0x15, "н", "Н"), (0x16, "г", "Г"),
             (0x17, "ш", "Ш"), (0x18, "щ", "Щ"), (0x19, "з", "З"), (0x1A, "х", "Х"),
             (0x1B, "ъ", "Ъ"), (0x1E, "ф", "Ф"), (0x1F, "ы", "Ы"), (0x20, "в", "В"),
@@ -57,7 +58,8 @@ fn build_standard_map(group_id: LayoutId, lang: &str) -> LayoutMap {
         }
     } else {
         for (sc, n, s) in [
-            (0x02, "1", "!"), (0x0A, "9", "("), (0x0B, "0", ")"), (0x0C, "-", "_"),
+            (0x02, "1", "!"), (0x05, "4", "$"), (0x07, "6", "^"), (0x08, "7", "&"),
+            (0x0A, "9", "("), (0x0B, "0", ")"), (0x0C, "-", "_"),
             (0x10, "q", "Q"), (0x11, "w", "W"), (0x12, "e", "E"), (0x13, "r", "R"),
             (0x14, "t", "T"), (0x15, "y", "Y"), (0x16, "u", "U"), (0x17, "i", "I"),
             (0x18, "o", "O"), (0x19, "p", "P"), (0x1A, "[", "{"), (0x1B, "]", "}"),
@@ -418,28 +420,51 @@ pub fn run_daemon(_headless: bool) -> Result<(), String> {
             }
         };
 
-        if let EngineAction::AutoReplace {
-            target_layout,
-            backspace_count,
-            replacement,
-            delimiter,
-            ..
-        } = action
-        {
-            if let Some(tmap) = engine.layouts.by_id(target_layout).cloned() {
-                // +1 backspace because XRecord is non-blocking (delimiter was already delivered to app)
-                let extra = if delimiter.is_some() { 1 } else { 0 };
-                ignore_until_ms = now_ms() + 140;
-                switch_x11_group(&ctrl_conn, target_layout);
-                xtest_send_backspaces_and_keys(
-                    &ctrl_conn,
-                    root,
-                    backspace_count + extra,
-                    &tmap,
-                    &replacement,
-                    delimiter,
-                );
+        match action {
+            EngineAction::AutoReplace {
+                target_layout,
+                backspace_count,
+                replacement,
+                delimiter,
+                ..
+            } => {
+                if let Some(tmap) = engine.layouts.by_id(target_layout).cloned() {
+                    let extra = if delimiter.is_some() { 1 } else { 0 };
+                    ignore_until_ms = now_ms() + 140;
+                    switch_x11_group(&ctrl_conn, target_layout);
+                    xtest_send_backspaces_and_keys(
+                        &ctrl_conn,
+                        root,
+                        backspace_count + extra,
+                        &tmap,
+                        &replacement,
+                        delimiter,
+                    );
+                }
             }
+            EngineAction::FixCapsLock {
+                backspace_count,
+                replacement,
+                delimiter,
+                ..
+            } => {
+                if let Some(tmap) = engine.layouts.by_id(cur_group).cloned() {
+                    let extra = if delimiter.is_some() { 1 } else { 0 };
+                    ignore_until_ms = now_ms() + 140;
+                    xtest_send_backspaces_and_keys(
+                        &ctrl_conn,
+                        root,
+                        backspace_count + extra,
+                        &tmap,
+                        &replacement,
+                        delimiter,
+                    );
+                }
+            }
+            EngineAction::SwitchOnly { target_layout, .. } => {
+                switch_x11_group(&ctrl_conn, target_layout);
+            }
+            _ => {}
         }
     }
 

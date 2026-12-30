@@ -247,14 +247,17 @@ def build_pack_v2(
     top_shorts = [w for w, _ in short_word_counts.most_common(max_short_words)]
     sorted_short_hashes = sorted({fnv1a_32(w.encode("utf-8")) for w in top_shorts})
 
-    # Top vocabulary words for opt-in typo correction (only for major languages or all with corpus)
+    # Top vocabulary words for opt-in typo correction (spread log-rank cleanly over 20..=255)
     top_vocab = vocab_counts.most_common(max_vocab_words)
     max_v_log = math.log(top_vocab[0][1] + 1.0) if top_vocab else 1.0
+    min_v_log = math.log(top_vocab[-1][1] + 1.0) if top_vocab else 0.0
+    v_span = max(0.001, max_v_log - min_v_log)
     vocab_entries: list[tuple[bytes, int]] = []
     for w, cnt in top_vocab:
         wb = w.encode("utf-8")
         if len(wb) <= 48:
-            rank = max(1, min(255, int(round((math.log(cnt + 1.0) / max_v_log) * 254.0)) + 1))
+            norm = (math.log(cnt + 1.0) - min_v_log) / v_span
+            rank = max(20, min(255, int(round(20.0 + norm * 235.0))))
             vocab_entries.append((wb, rank))
 
     lang_bytes = lang.encode("ascii")[:4].ljust(4, b"\x00")
@@ -346,10 +349,18 @@ def main() -> None:
             if is_valid_script_word(lang, tok):
                 weights.append((tok, 25000))
 
-        # Balanced size/accuracy caps so all 25 packs fit in ~480 KB total (keeping daemon RAM < 2 MB!)
+        # Balanced size/accuracy caps: vocab lives in read-only .rdata (0 bytes Private RAM!),
+        # giving broad everyday typo coverage (15k RU, 10k EN, 4k UK/DE/FR/ES/PT/IT)
         max_tris = 3500 if ext.exists() else 1800
         max_shorts = 3500 if ext.exists() else 1200
-        max_vocab = 1000 if lang in ("en", "ru", "uk", "de", "fr", "es", "pt", "it") else 0
+        if lang == "ru":
+            max_vocab = 15000 if ext.exists() else 1000
+        elif lang == "en":
+            max_vocab = 10000 if ext.exists() else 1000
+        elif lang in ("uk", "de", "fr", "es", "pt", "it"):
+            max_vocab = 4000 if ext.exists() else 600
+        else:
+            max_vocab = 0
 
         blob = build_pack_v2(lang, script_kind, is_rtl, weights, max_tris, max_shorts, max_vocab)
         out_file = args.out_dir / f"{lang}.lang"

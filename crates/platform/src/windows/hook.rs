@@ -299,6 +299,12 @@ pub fn run_daemon(headless: bool) -> Result<(), String> {
             |cmd| {
                 STATE.with(|cell| {
                     if let Some(st) = cell.borrow_mut().as_mut() {
+                        // Sync any recent Settings UI changes first so tray clicks NEVER overwrite fresh config!
+                        if poll_reload_event(st.reload_event) {
+                            let new_cfg = Config::load_from_path(&Config::config_path());
+                            st.engine.reload_config(new_cfg);
+                        }
+                        let mut changed = true;
                         match cmd {
                             CMD_TOGGLE_ENABLED => {
                                 st.engine.config.enabled = !st.engine.config.enabled;
@@ -315,9 +321,11 @@ pub fn run_daemon(headless: bool) -> Result<(), String> {
                                     st.engine.config.start_with_os = next;
                                 }
                             }
-                            _ => {}
+                            _ => changed = false,
                         }
-                        let _ = st.engine.config.save_to_path(&Config::config_path());
+                        if changed {
+                            let _ = st.engine.config.save_to_path(&Config::config_path());
+                        }
                     }
                 });
             },

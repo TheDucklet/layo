@@ -649,3 +649,92 @@ fn test_v031_slang_and_trailing_shift_punctuation() {
         }
     }
 }
+
+#[test]
+fn test_v032_typo_poroboval_nachat_and_hyphen_chtoto_after_click() {
+    let mut cfg = Config::default();
+    cfg.typo_fix = true;
+    cfg.auto_hyphen = true;
+    let reg = registry_for_languages(&["en", "ru"]);
+    let table = LayoutTable::new(vec![build_en_layout(), build_ru_layout()]);
+    let mut engine = Engine::new(cfg, table, reg);
+
+    // 1. User clicks into a chat box (`MouseClicked`) and immediately types typos!
+    for (typed, expected) in [
+        ("поробовал", "попробовал"),
+        ("Поробовал", "Попробовал"),
+        ("начаьт", "начать"),
+        ("Начаьт", "Начать"),
+        ("првиет", "привет"),
+        ("спсаибо", "спасибо"),
+        ("приввет", "привет"),
+    ] {
+        engine.process_event(InputEvent::MouseClicked);
+        match type_word(&mut engine, typed, 2) {
+            EngineAction::AutoReplace { replacement, .. } => {
+                assert_eq!(replacement, expected, "typo `{}` -> expected `{}`", typed, expected);
+            }
+            other => panic!("expected typo fix `{}` -> `{}`, got {:?}", typed, expected, other),
+        }
+    }
+
+    // 2. Merged 1-word missing hyphens (`чтото`, `Чтото`, `гдето`, `всетаки`, `помоему`, `изза`, `чтонибудь`)
+    for (typed, expected) in [
+        ("чтото", "что-то"),
+        ("Чтото", "Что-то"),
+        ("гдето", "где-то"),
+        ("ктото", "кто-то"),
+        ("всетаки", "все-таки"),
+        ("помоему", "по-моему"),
+        ("изза", "из-за"),
+        ("чтонибудь", "что-нибудь"),
+    ] {
+        engine.process_event(InputEvent::MouseClicked);
+        match type_word(&mut engine, typed, 2) {
+            EngineAction::AutoReplace { replacement, .. } => {
+                assert_eq!(replacement, expected, "merged hyphen `{}`", typed);
+            }
+            other => panic!("expected merged hyphen `{}` -> `{}`, got {:?}", typed, expected, other),
+        }
+    }
+
+    // 3. Two-word mandatory hyphen (`что то` -> `что-то`, `где то` -> `где-то`) RIGHT AFTER MouseClicked!
+    engine.process_event(InputEvent::MouseClicked);
+    assert_eq!(type_word(&mut engine, "что", 2), EngineAction::None);
+    match type_word(&mut engine, "то", 2) {
+        EngineAction::AutoReplace { replacement, .. } => assert_eq!(replacement, "что-то"),
+        other => panic!("expected `что то` -> `что-то` after click, got {:?}", other),
+    }
+
+    // 4. Retroactive 1-letter merge (`z ghbdtn` -> `я привет`) RIGHT AFTER MouseClicked!
+    engine.process_event(InputEvent::MouseClicked);
+    assert_eq!(type_word(&mut engine, "z", 1), EngineAction::None);
+    match type_word(&mut engine, "ghbdtn", 1) {
+        EngineAction::AutoReplace { replacement, .. } => assert_eq!(replacement, "я привет"),
+        other => panic!("expected `z ghbdtn` -> `я привет` after click, got {:?}", other),
+    }
+
+    // 5. Anti-false-positive safety: valid words, declensions & loose slang NEVER corrupted!
+    for safe_ru in [
+        "попробовал",
+        "начать",
+        "программиста",
+        "программистом",
+        "компьютере",
+        "тут",
+        "классно",
+        "супердупер",
+        "внатуре",
+    ] {
+        engine.process_event(InputEvent::ResetContext);
+        assert_eq!(
+            type_word(&mut engine, safe_ru, 2),
+            EngineAction::None,
+            "Valid Russian word `{}` was falsely altered!",
+            safe_ru
+        );
+    }
+    engine.process_event(InputEvent::ResetContext);
+    assert_eq!(type_word(&mut engine, "супер", 2), EngineAction::None);
+    assert_eq!(type_word(&mut engine, "дупер", 2), EngineAction::None);
+}

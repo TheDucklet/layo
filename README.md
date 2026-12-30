@@ -45,7 +45,7 @@ Forgot to switch your keyboard layout and typed `ghbdtn` instead of `приве�
   - **Mid-Word / Suffix Edit Guard:** Go back to fix the ending of a word (`адм` + `ин`, `красив` + `ая`) via mouse, arrows, or Backspace — Layo never corrupts the ending.
   - **Hardware-Verified CapsLock Fix:** Accidentally left CapsLock ON and typed `пРИВЕТ` or `hELLO`? Layo fixes it to `Привет` / `Hello` and turns CapsLock OFF — while intentional mixed-case words like `iPHONE` / `iOS` / `eBay` are 100% untouched.
   - **Hyphens, Slang & Trailing Punctuation:** Handles hyphenated words (`ult-nj` → `где-то`), everyday chat slang, and both shifted & direct trailing punctuation (`cjukfcty&` or `cjukfcty?` → `согласен?`, `ghbdtn/` → `привет.`, `ghbdtn!` → `привет!`, `(ghbdtn)` → `(привет)`).
-  - **Opt-in Typo Fix & Smart Auto-Hyphen (OFF by default):** Optionally enable Damerau-Levenshtein-1 slip correction (`првиет` → `привет`) and closed-class mandatory hyphenation (`где то` → `где-то`, `из за` → `из-за`, never touching loose pairs like `супер дупер`).
+  - **Opt-in Typo Fix & Smart Auto-Hyphen (OFF by default):** Enable in Settings → General for Damerau-Levenshtein-1 slip correction across 15,000+ everyday words (`поробовал` → `попробовал`, `начаьт` → `начать`, `првиет` → `привет`) and closed-class mandatory hyphenation for both spaced and merged forms (`что то` / `чтото` → `что-то`, `где то` / `гдето` → `где-то`, `из за` / `изза` → `из-за`, never touching loose pairs like `супер дупер`).
   - **Sonoma-Style Micro-Bubble (`EN→RU` or `RU`):** Compact `46×17 px` bubble with soft shadow floating top-right above the replaced word, auto-matching the dark/light background behind your cursor.
   - **Manual Hotkey (`Ctrl+Shift+Space` or `Pause`):** Convert the last word or any highlighted phrase on demand — works on every laptop without a Pause key.
   - **4-Signal Gaming & Context Guard:** Automatically pauses (with zero popups!) in exclusive D3D fullscreen, borderless fullscreen, cursor-locked 3D games (`ClipCursor`), Steam/Epic/Riot/Roblox/Battle.net paths, WASD hold-repeats, password fields, and developer apps (`Code.exe`, `WindowsTerminal.exe`, `cmd.exe`).
@@ -111,7 +111,7 @@ crates/
 ├── settings-ui/  # Isolated on-demand Settings window (runs only on --settings, 0 daemon RAM)
 └── app/          # Thin binary entrypoint
 tools/
-└── build_lang_packs.py  # Offline compiler generating 25 compact binary LYO2 .lang models (~670 KB total)
+└── build_lang_packs.py  # Offline compiler generating 25 compact binary LYO2 .lang models (read-only .rdata, 0 B Private RAM)
 ```
 
 ---

@@ -100,7 +100,7 @@ extern "C" {
     fn CFDataGetBytePtr(data: CFRef) -> *const c_void;
     fn CFStringGetCString(
         the_string: CFRef,
-        buffer: *mut i8,
+        buffer: *mut std::ffi::c_char,
         buffer_size: isize,
         encoding: u32,
     ) -> u8;
@@ -241,7 +241,7 @@ pub fn query_installed_layouts() -> LayoutTable {
             let mut lang_code = String::from("en");
             if !langs.is_null() && CFArrayGetCount(langs) > 0 {
                 let first = CFArrayGetValueAtIndex(langs, 0);
-                let mut cbuf = [0i8; 32];
+                let mut cbuf = [0 as std::ffi::c_char; 32];
                 if CFStringGetCString(first, cbuf.as_mut_ptr(), cbuf.len() as isize, 0x0800_0100) != 0
                 {
                     let raw = std::ffi::CStr::from_ptr(cbuf.as_ptr())

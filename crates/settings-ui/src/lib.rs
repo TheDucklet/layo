@@ -53,24 +53,27 @@ where
     apply_native_titlebar_theme(&window, &config.theme);
 
     let live_cfg = Arc::new(Mutex::new(config.clone()));
-    let init_json = build_init_json(&config, &layouts, system_ui_lang, fixed_count);
-    let layouts_for_test = layouts.clone();
+    let sys_lang_owned = system_ui_lang.to_string();
+    let layouts_for_ipc = layouts.clone();
     let cfg_for_ipc = live_cfg.clone();
 
     let web_data_dir = webview_data_dir();
     let _ = std::fs::create_dir_all(&web_data_dir);
     let mut web_ctx = WebContext::new(Some(web_data_dir));
 
-    let webview = WebViewBuilder::with_web_context(&mut web_ctx)
+    let builder = WebViewBuilder::with_web_context(&mut web_ctx)
         .with_html(HTML_UI)
         .with_ipc_handler(move |req| {
             let body = req.body();
             if body == "INIT" {
+                let cfg_snap = cfg_for_ipc.lock().map(|g| g.clone()).unwrap_or_default();
+                let init_json =
+                    build_init_json(&cfg_snap, &layouts_for_ipc, &sys_lang_owned, fixed_count);
                 let script = format!("window.__hydrate({});", init_json);
                 let _ = proxy.send_event(UserEvent::EvalScript(script));
             } else if let Some(phrase) = body.strip_prefix("TEST:") {
                 let cfg_snap = cfg_for_ipc.lock().map(|g| g.clone()).unwrap_or_default();
-                let result = run_test_phrase(phrase, &layouts_for_test, cfg_snap);
+                let result = run_test_phrase(phrase, &layouts_for_ipc, cfg_snap);
                 let script = format!("window.__onTestResult({});", json_escape(&result));
                 let _ = proxy.send_event(UserEvent::EvalScript(script));
             } else if let Some(payload) = body.strip_prefix("SAVE:") {
@@ -102,9 +105,20 @@ where
                 let _ = proxy.send_event(UserEvent::ApplyTheme(theme_str));
                 on_saved();
             }
-        })
-        .build(&window)
-        .map_err(|e| e.to_string())?;
+        });
+
+    #[cfg(target_os = "linux")]
+    let webview = {
+        use tao::platform::unix::WindowExtUnix;
+        use wry::WebViewBuilderExtUnix;
+        let vbox = window
+            .default_vbox()
+            .ok_or_else(|| "Failed to obtain GTK vbox for Settings window".to_string())?;
+        builder.build_gtk(vbox).map_err(|e| e.to_string())?
+    };
+
+    #[cfg(not(target_os = "linux"))]
+    let webview = builder.build(&window).map_err(|e| e.to_string())?;
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
