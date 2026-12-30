@@ -1,5 +1,5 @@
 //! Fast zero-allocation pre-filters to eliminate false positives on URLs,
-//! code identifiers, paths, emails, hex literals, and numbers.
+//! code identifiers, paths, emails, hex literals, contractions, quotes, and numbers.
 
 /// Returns true if the token looks like a technical/non-prose string that must NOT be auto-switched.
 pub fn should_ignore_token(s: &str) -> bool {
@@ -29,19 +29,22 @@ pub fn should_ignore_token(s: &str) -> bool {
         return true;
     }
 
-    // Common TLDs when attached to a Latin domain (e.g. `github.com`, `google.ru`, `layo.dev`)
-    for tld in &[".com", ".org", ".net", ".io", ".dev", ".ru", ".app", ".exe", ".rs", ".py", ".js", ".ts", ".md", ".toml", ".json"] {
+    // Common TLDs & file extensions when attached to a Latin token (e.g. `github.com`, `node.js`, `layo.exe`)
+    for tld in &[
+        ".com", ".org", ".net", ".io", ".dev", ".ru", ".app", ".exe", ".rs", ".py", ".js", ".ts",
+        ".md", ".toml", ".json", ".html", ".css", ".svg", ".png", ".jpg", ".zip", ".pdf", ".txt",
+    ] {
         if lower.ends_with(tld) && lower.len() > tld.len() + 1 {
             return true;
         }
     }
 
-    // snake_case or kebab-case code identifiers
+    // snake_case or scope/arrow code identifiers
     if s.contains('_') || s.contains("::") || s.contains("->") {
         return true;
     }
 
-    // camelCase (lowercase followed by uppercase inside the word, e.g. `myVar`, `getElementById`)
+    // camelCase (lowercase followed by uppercase inside the word, e.g. `myVar`, `getElementById`, `iPhone`, `xD`)
     let mut prev_lower = false;
     for ch in s.chars() {
         if prev_lower && ch.is_uppercase() {
@@ -59,14 +62,93 @@ pub fn should_ignore_token(s: &str) -> bool {
     false
 }
 
-/// Returns true if `s` contains ASCII punctuation (like `; ' , . [ ]`) *inside* alphabetic characters
-/// (e.g., `l.,k.`, `d[jl`, `f;r`, `ghbdt,`), which is a very strong signal of wrong layout.
-pub fn has_embedded_layout_punctuation(s: &str) -> bool {
-    let chars: Vec<char> = s.chars().collect();
-    if chars.len() < 2 {
+/// Returns true if `s` looks like a standard Latin/Cyrillic apostrophe contraction
+/// (e.g. EN `don't`, `can't`, `it's`, `I'm`, `you're`, `we'll`; FR `c'est`, `l'homme`, `d'accord`;
+/// UK `ім'я`, `п'ять`).
+pub fn is_valid_apostrophe_contraction(s: &str) -> bool {
+    let Some(pos) = s.find('\'') else {
+        return false;
+    };
+    // Only single internal apostrophe surrounded by alphabetic characters
+    if pos == 0 || pos + 1 >= s.len() || s[pos + 1..].contains('\'') {
         return false;
     }
-    let is_layout_punct = |c: char| matches!(c, ';' | '\'' | ',' | '.' | '[' | ']' | '`' | '~' | '{' | '}' | '<' | '>' | ':' | '"');
+    let left = &s[..pos];
+    let right = &s[pos + 1..];
+    if !left.chars().all(|c| c.is_alphabetic()) || !right.chars().all(|c| c.is_alphabetic()) {
+        return false;
+    }
+    let l_low = left.to_ascii_lowercase();
+    let r_low = right.to_ascii_lowercase();
+
+    // English contractions (`don't`, `it's`, `I'm`, `you're`, `we'll`, `they've`, `he'd`, `o'clock`)
+    if left.is_ascii() && right.is_ascii() {
+        if matches!(r_low.as_str(), "s" | "t" | "m" | "re" | "ve" | "ll" | "d" | "clock") {
+            return true;
+        }
+        // French/Italian elisions (`c'est`, `l'homme`, `d'accord`, `j'aime`, `n'est`, `qu'est`, `s'il`)
+        if matches!(
+            l_low.as_str(),
+            "c" | "d" | "j" | "l" | "m" | "n" | "s" | "t" | "qu" | "un" | "dell" | "all"
+        ) && right.len() >= 2
+        {
+            return true;
+        }
+    }
+    // Ukrainian / Belarusian apostrophe inside Cyrillic words (`ім'я`, `п'ять`, `м'ясо`)
+    if left.chars().all(|c| ('\u{0400}'..='\u{04FF}').contains(&c))
+        && right.chars().all(|c| ('\u{0400}'..='\u{04FF}').contains(&c))
+    {
+        return true;
+    }
+
+    false
+}
+
+/// Strip MATCHED surrounding quote/bracket pairs (`"..."`, `'...'`, `«...»`, `(...)`).
+/// Never strips an unmatched lone leading `'` because in Russian `'` is letter `э` (`'nj`->`это`, `'ne`->`эту`)!
+pub fn strip_surrounding_quotes(s: &str) -> (&str, &str, &str) {
+    let bytes = s.as_bytes();
+    if bytes.len() >= 3 {
+        let first = s.chars().next();
+        let last = s.chars().next_back();
+        let matched = matches!(
+            (first, last),
+            (Some('"'), Some('"'))
+                | (Some('\''), Some('\''))
+                | (Some('«'), Some('»'))
+                | (Some('('), Some(')'))
+        );
+        if matched {
+            let f_len = first.unwrap().len_utf8();
+            let l_len = last.unwrap().len_utf8();
+            if f_len + l_len < s.len() {
+                return (
+                    &s[..f_len],
+                    &s[f_len..s.len() - l_len],
+                    &s[s.len() - l_len..],
+                );
+            }
+        }
+    }
+    ("", s, "")
+}
+
+/// Returns true if `s` contains ASCII punctuation (like `; , . [ ] ` ~`) *glued inside* alphabetic
+/// characters (e.g., `k.,k.`, `d[jl`, `f[r`, `dc\``), which is a strong signal of wrong layout.
+/// Excludes valid contractions (`don't`, `c'est`) and surrounding quotes (`"hello"`).
+pub fn has_embedded_layout_punctuation(s: &str) -> bool {
+    let (_, inner, _) = strip_surrounding_quotes(s);
+    if inner.chars().count() < 2 || is_valid_apostrophe_contraction(inner) {
+        return false;
+    }
+    let chars: Vec<char> = inner.chars().collect();
+    let is_layout_punct = |c: char| {
+        matches!(
+            c,
+            ';' | '\'' | ',' | '.' | '[' | ']' | '`' | '~' | '{' | '}' | '<' | '>' | ':' | '"'
+        )
+    };
 
     let mut has_alpha = false;
     let mut has_punct = false;
@@ -74,8 +156,7 @@ pub fn has_embedded_layout_punctuation(s: &str) -> bool {
         if c.is_alphabetic() {
             has_alpha = true;
         } else if is_layout_punct(c) {
-            // Punctuation at start, middle, or doubled at end (e.g., `l.,k.`, `,sk`, `f;r`, `ghbdtn,`)
-            // Only ignore a single trailing `,` `.` `;` `:` when preceded by plain letters
+            // Only treat a single trailing sentence punctuation mark as potentially normal sentence punctuation
             let is_single_trailing_sentence_punct =
                 i == chars.len() - 1 && matches!(c, ',' | '.' | ';' | ':' | '!' | '?');
             if !is_single_trailing_sentence_punct {
@@ -86,9 +167,11 @@ pub fn has_embedded_layout_punctuation(s: &str) -> bool {
     has_alpha && has_punct
 }
 
-/// Split off trailing standard sentence punctuation (`!`, `?`, `.`, `,`, `:`, `;`) if present.
+/// Split off trailing standard sentence punctuation (`!`, `?`, `.`, `,`, `:`, `;`, `)`, `"`) if present.
 pub fn strip_trailing_punctuation(s: &str) -> (&str, &str) {
-    let trimmed = s.trim_end_matches(|c: char| matches!(c, '!' | '?' | '.' | ',' | ':' | ';' | ')' | '"'));
+    let trimmed = s.trim_end_matches(|c: char| {
+        matches!(c, '!' | '?' | '.' | ',' | ':' | ';' | ')' | '"' | '\'')
+    });
     let suffix = &s[trimmed.len()..];
     (trimmed, suffix)
 }

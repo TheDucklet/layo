@@ -24,6 +24,8 @@ const K_CG_EVENT_TAP_OPTION_DEFAULT: u32 = 0;
 const K_CG_EVENT_LEFT_MOUSE_DOWN: u32 = 1;
 const K_CG_EVENT_RIGHT_MOUSE_DOWN: u32 = 3;
 const K_CG_EVENT_KEY_DOWN: u32 = 10;
+const K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT: u32 = 0xFFFF_FFFE;
+const K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT: u32 = 0xFFFF_FFFF;
 const K_CG_KEYBOARD_EVENT_KEYCODE: u32 = 9;
 const K_CG_EVENT_SOURCE_USER_DATA: u32 = 42;
 
@@ -81,6 +83,7 @@ extern "C" {
     ) -> *mut c_void;
     fn CGEventTapEnable(tap: *mut c_void, enable: u8);
     fn CGEventGetFlags(event: CGEventRef) -> u64;
+    fn CGEventSetFlags(event: CGEventRef, flags: u64);
     fn CGEventGetIntegerValueField(event: CGEventRef, field: u32) -> i64;
     fn CGEventSetIntegerValueField(event: CGEventRef, field: u32, value: i64);
     fn CGEventCreateKeyboardEvent(source: CFRef, virtual_key: u16, key_down: u8) -> CGEventRef;
@@ -172,12 +175,14 @@ fn mac_vk_to_scancode(vk: u16) -> Option<u16> {
         0x27 => 0x28, // '
         0x28 => 0x25, // K
         0x29 => 0x27, // ;
+        0x2A => 0x2B, // \ (RU \ / UK ґ)
         0x2B => 0x33, // ,
         0x2C => 0x35, // /
         0x2D => 0x31, // N
         0x2E => 0x32, // M
         0x2F => 0x34, // .
         0x32 => 0x29, // `
+        0x0A => 0x56, // ISO extra key
         _ => return None,
     };
     Some(sc)
@@ -293,41 +298,49 @@ unsafe fn current_tis_layout_id() -> LayoutId {
     id
 }
 
+unsafe fn post_mac_key(vk: u16, unicode: Option<&[u16]>) {
+    for &down in &[1u8, 0u8] {
+        let ev = CGEventCreateKeyboardEvent(core::ptr::null(), vk, down);
+        if ev.is_null() {
+            continue;
+        }
+        // Clear inherited physical modifiers (`Cmd`/`Ctrl`/`Shift`) so Undo never sends `Cmd+Delete`!
+        CGEventSetFlags(ev, 0);
+        if let Some(chunk) = unicode {
+            CGEventKeyboardSetUnicodeString(ev, chunk.len(), chunk.as_ptr());
+        }
+        CGEventSetIntegerValueField(ev, K_CG_EVENT_SOURCE_USER_DATA, LAYO_MAGIC);
+        CGEventPost(K_CG_HID_EVENT_TAP, ev);
+        CFRelease(ev as CFRef);
+    }
+}
+
 unsafe fn send_mac_replacement(backspace_count: usize, text: &str, delimiter: Option<char>) {
     for _ in 0..backspace_count {
-        let down = CGEventCreateKeyboardEvent(core::ptr::null(), 51, 1); // kVK_Delete
-        CGEventSetIntegerValueField(down, K_CG_EVENT_SOURCE_USER_DATA, LAYO_MAGIC);
-        CGEventPost(K_CG_HID_EVENT_TAP, down);
-        CFRelease(down as CFRef);
-
-        let up = CGEventCreateKeyboardEvent(core::ptr::null(), 51, 0);
-        CGEventSetIntegerValueField(up, K_CG_EVENT_SOURCE_USER_DATA, LAYO_MAGIC);
-        CGEventPost(K_CG_HID_EVENT_TAP, up);
-        CFRelease(up as CFRef);
+        post_mac_key(51, None); // kVK_Delete
     }
 
-    let mut full = text.to_string();
-    if let Some(d) = delimiter {
-        full.push(d);
-    }
-    let utf16: Vec<u16> = full.encode_utf16().collect();
+    let utf16: Vec<u16> = text.encode_utf16().collect();
     for chunk in utf16.chunks(16) {
-        let down = CGEventCreateKeyboardEvent(core::ptr::null(), 0, 1);
-        CGEventKeyboardSetUnicodeString(down, chunk.len(), chunk.as_ptr());
-        CGEventSetIntegerValueField(down, K_CG_EVENT_SOURCE_USER_DATA, LAYO_MAGIC);
-        CGEventPost(K_CG_HID_EVENT_TAP, down);
-        CFRelease(down as CFRef);
+        post_mac_key(0, Some(chunk));
+    }
 
-        let up = CGEventCreateKeyboardEvent(core::ptr::null(), 0, 0);
-        CGEventKeyboardSetUnicodeString(up, chunk.len(), chunk.as_ptr());
-        CGEventSetIntegerValueField(up, K_CG_EVENT_SOURCE_USER_DATA, LAYO_MAGIC);
-        CGEventPost(K_CG_HID_EVENT_TAP, up);
-        CFRelease(up as CFRef);
+    if let Some(d) = delimiter {
+        match d {
+            '\r' | '\n' => post_mac_key(36, None), // kVK_Return
+            '\t' => post_mac_key(48, None),        // kVK_Tab
+            other => {
+                let mut tmp = [0u16; 2];
+                let slice = other.encode_utf16(&mut tmp);
+                post_mac_key(0, Some(slice));
+            }
+        }
     }
 }
 
 struct MacTapState {
     engine: Engine<'static>,
+    tap_port: *mut c_void,
 }
 
 unsafe extern "C" fn event_tap_callback(
@@ -341,9 +354,20 @@ unsafe extern "C" fn event_tap_callback(
     }
     let st = &mut *(user_info as *mut MacTapState);
 
+    // Re-enable CGEventTap automatically if macOS disables it on timeout/sleep!
+    if ev_type == K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT || ev_type == K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT {
+        if !st.tap_port.is_null() {
+            CGEventTapEnable(st.tap_port, 1);
+        }
+        return event;
+    }
+
     if RELOAD_FLAG.swap(false, Ordering::Relaxed) {
         let cfg = Config::load_from_path(&Config::config_path());
         st.engine.reload_config(cfg);
+        if let Ok(ign) = std::fs::read_to_string(Config::ignore_path()) {
+            st.engine.rules.load_ignore_text(&ign);
+        }
     }
 
     if ev_type == K_CG_EVENT_LEFT_MOUSE_DOWN || ev_type == K_CG_EVENT_RIGHT_MOUSE_DOWN {
@@ -489,7 +513,10 @@ pub fn run_daemon(_headless: bool) -> Result<(), String> {
         engine.rules.load_ignore_text(&ign);
     }
 
-    let state = Box::into_raw(Box::new(MacTapState { engine }));
+    let state = Box::into_raw(Box::new(MacTapState {
+        engine,
+        tap_port: core::ptr::null_mut(),
+    }));
     let mask = (1u64 << K_CG_EVENT_KEY_DOWN)
         | (1u64 << K_CG_EVENT_LEFT_MOUSE_DOWN)
         | (1u64 << K_CG_EVENT_RIGHT_MOUSE_DOWN);
@@ -507,6 +534,7 @@ pub fn run_daemon(_headless: bool) -> Result<(), String> {
             let _ = Box::from_raw(state);
             return Err("Failed to create macOS CGEventTap (check Input Monitoring & Accessibility permissions).".into());
         }
+        (*state).tap_port = tap;
         let src = CFMachPortCreateRunLoopSource(core::ptr::null(), tap, 0);
         let rl = CFRunLoopGetCurrent();
         CFRunLoopAddSource(rl, src, kCFRunLoopCommonModes);

@@ -141,19 +141,12 @@ fn current_x11_group<C: Connection>(conn: &C) -> LayoutId {
         .unwrap_or(0)
 }
 
-fn active_x11_process<C: Connection>(conn: &C, root: u32) -> String {
-    let active_atom = conn
-        .intern_atom(false, b"_NET_ACTIVE_WINDOW")
-        .ok()
-        .and_then(|c| c.reply().ok())
-        .map(|r| r.atom)
-        .unwrap_or(0);
-    let pid_atom = conn
-        .intern_atom(false, b"_NET_WM_PID")
-        .ok()
-        .and_then(|c| c.reply().ok())
-        .map(|r| r.atom)
-        .unwrap_or(0);
+fn active_x11_process<C: Connection>(
+    conn: &C,
+    root: u32,
+    active_atom: u32,
+    pid_atom: u32,
+) -> String {
     if active_atom == 0 || pid_atom == 0 {
         return String::new();
     }
@@ -208,6 +201,12 @@ fn xtest_send_backspaces_and_keys<C: Connection>(
     text: &str,
     delimiter: Option<char>,
 ) {
+    // Release physically held Ctrl/Shift modifiers first so Undo never sends `Ctrl+BackSpace`
+    // and shifted delimiters (`!`, `?`) never type the replacement in ALL CAPS!
+    for &mod_kc in &[37u8, 105, 50, 62] {
+        let _ = conn.xtest_fake_input(xproto::KEY_RELEASE_EVENT, mod_kc, 0, root, 0, 0, 0);
+    }
+
     // Keycode 22 = BackSpace on standard evdev/X11
     for _ in 0..bs_count {
         let _ = conn.xtest_fake_input(xproto::KEY_PRESS_EVENT, 22, 0, root, 0, 0, 0);
@@ -229,15 +228,32 @@ fn xtest_send_backspaces_and_keys<C: Connection>(
     }
 
     if let Some(d) = delimiter {
-        let kc: Option<u8> = match d {
-            ' ' => Some(65),
-            '\r' | '\n' => Some(36),
-            '\t' => Some(23),
-            _ => None,
-        };
-        if let Some(k) = kc {
-            let _ = conn.xtest_fake_input(xproto::KEY_PRESS_EVENT, k, 0, root, 0, 0, 0);
-            let _ = conn.xtest_fake_input(xproto::KEY_RELEASE_EVENT, k, 0, root, 0, 0, 0);
+        match d {
+            ' ' => {
+                let _ = conn.xtest_fake_input(xproto::KEY_PRESS_EVENT, 65, 0, root, 0, 0, 0);
+                let _ = conn.xtest_fake_input(xproto::KEY_RELEASE_EVENT, 65, 0, root, 0, 0, 0);
+            }
+            '\r' | '\n' => {
+                let _ = conn.xtest_fake_input(xproto::KEY_PRESS_EVENT, 36, 0, root, 0, 0, 0);
+                let _ = conn.xtest_fake_input(xproto::KEY_RELEASE_EVENT, 36, 0, root, 0, 0, 0);
+            }
+            '\t' => {
+                let _ = conn.xtest_fake_input(xproto::KEY_PRESS_EVENT, 23, 0, root, 0, 0, 0);
+                let _ = conn.xtest_fake_input(xproto::KEY_RELEASE_EVENT, 23, 0, root, 0, 0, 0);
+            }
+            punct => {
+                if let Some(Some(ks)) = target_map.text_to_keys(&punct.to_string()).into_iter().next() {
+                    let kc = (ks.scancode + 8) as u8;
+                    if ks.shift {
+                        let _ = conn.xtest_fake_input(xproto::KEY_PRESS_EVENT, 50, 0, root, 0, 0, 0);
+                    }
+                    let _ = conn.xtest_fake_input(xproto::KEY_PRESS_EVENT, kc, 0, root, 0, 0, 0);
+                    let _ = conn.xtest_fake_input(xproto::KEY_RELEASE_EVENT, kc, 0, root, 0, 0, 0);
+                    if ks.shift {
+                        let _ = conn.xtest_fake_input(xproto::KEY_RELEASE_EVENT, 50, 0, root, 0, 0, 0);
+                    }
+                }
+            }
         }
     }
     let _ = conn.flush();
@@ -270,6 +286,19 @@ pub fn run_daemon(_headless: bool) -> Result<(), String> {
 
     let root = ctrl_conn.setup().roots[screen_num].root;
     let _ = ctrl_conn.xkb_use_extension(1, 0);
+    let _ = data_conn.record_query_version(1, 13);
+    let active_atom = ctrl_conn
+        .intern_atom(false, b"_NET_ACTIVE_WINDOW")
+        .ok()
+        .and_then(|c| c.reply().ok())
+        .map(|r| r.atom)
+        .unwrap_or(0);
+    let pid_atom = ctrl_conn
+        .intern_atom(false, b"_NET_WM_PID")
+        .ok()
+        .and_then(|c| c.reply().ok())
+        .map(|r| r.atom)
+        .unwrap_or(0);
 
     let cfg = Config::load_from_path(&Config::config_path());
     let layouts = query_installed_layouts();
@@ -308,6 +337,9 @@ pub fn run_daemon(_headless: bool) -> Result<(), String> {
         .record_create_context(ctx_id, 0, &[record::CS::ALL_CLIENTS.into()], &[range])
         .map_err(|e| format!("XRecord create_context failed: {}", e))?;
     let _ = ctrl_conn.flush();
+    // Synchronous X11 round-trip barrier so `ctx_id` is guaranteed to exist on the X server
+    // before the separate `data_conn` socket calls `record_enable_context(ctx_id)`.
+    let _ = ctrl_conn.get_input_focus().ok().and_then(|c| c.reply().ok());
 
     let mut ignore_until_ms: u64 = 0;
 
@@ -320,151 +352,159 @@ pub fn run_daemon(_headless: bool) -> Result<(), String> {
         if RELOAD_FLAG.swap(false, Ordering::Relaxed) {
             let new_cfg = Config::load_from_path(&Config::config_path());
             engine.reload_config(new_cfg);
+            if let Ok(ign) = std::fs::read_to_string(Config::ignore_path()) {
+                engine.rules.load_ignore_text(&ign);
+            }
         }
         let ts = now_ms();
-        if ts < ignore_until_ms {
+        if ts < ignore_until_ms || reply.category != 0 {
             continue;
         }
-        if reply.category != 0 || reply.data.len() < 32 {
-            continue;
-        }
-        let ev_type = reply.data[0] & 0x7F;
-        let detail = reply.data[1]; // keycode or button
-        let state_mask = u16::from_ne_bytes([reply.data[28], reply.data[29]]);
+        // XRecord can pack multiple 32-byte core events into a single reply!
+        for chunk in reply.data.chunks_exact(32) {
+            let ev_type = chunk[0] & 0x7F;
+            let detail = chunk[1]; // keycode or button
+            let state_mask = u16::from_ne_bytes([chunk[28], chunk[29]]);
 
-        if ev_type == xproto::BUTTON_PRESS_EVENT {
-            engine.process_event(InputEvent::MouseClicked);
-            continue;
-        }
-        if ev_type != xproto::KEY_PRESS_EVENT {
-            continue;
-        }
-
-        let shift = (state_mask & 0x01) != 0;
-        let caps = (state_mask & 0x02) != 0;
-        let ctrl = (state_mask & 0x04) != 0;
-        let alt = (state_mask & 0x08) != 0;
-        let altgr = (state_mask & 0x80) != 0;
-
-        // Ctrl+Z (evdev keycode 52) Undo
-        if ctrl && !alt && !shift && detail == 52 && engine.has_pending_undo(ts) {
-            if let EngineAction::UndoReplace {
-                target_layout,
-                backspace_count,
-                restore_text,
-                ..
-            } = engine.process_event(InputEvent::UndoPressed { timestamp_ms: ts })
-            {
-                if let Some(tmap) = engine.layouts.by_id(target_layout).cloned() {
-                    ignore_until_ms = now_ms() + 120;
-                    switch_x11_group(&ctrl_conn, target_layout);
-                    xtest_send_backspaces_and_keys(
-                        &ctrl_conn,
-                        root,
-                        backspace_count,
-                        &tmap,
-                        &restore_text,
-                        None,
-                    );
-                }
+            if ev_type == xproto::BUTTON_PRESS_EVENT {
+                engine.process_event(InputEvent::MouseClicked);
                 continue;
             }
-        }
-
-        if ctrl || alt {
-            engine.process_event(InputEvent::ResetContext);
-            continue;
-        }
-
-        let cur_group = current_x11_group(&ctrl_conn);
-        let action = match detail {
-            22 => engine.process_event(InputEvent::Backspace),
-            110 | 111 | 113 | 114 | 115 | 116 => engine.process_event(InputEvent::CursorNavigated),
-            65 | 36 | 23 => {
-                let ch = match detail {
-                    36 => '\r',
-                    23 => '\t',
-                    _ => ' ',
-                };
-                let proc_name = active_x11_process(&ctrl_conn, root);
-                engine.process_event(InputEvent::Delimiter {
-                    ch,
-                    current_layout: cur_group,
-                    process_name: proc_name,
-                    is_password: false,
-                    is_fullscreen_game: false,
-                    timestamp_ms: ts,
-                })
+            if ev_type != xproto::KEY_PRESS_EVENT {
+                continue;
             }
-            kc => {
-                let sc = x11_keycode_to_scancode(kc);
-                if (0x02..=0x35).contains(&sc) || sc == 0x56 {
-                    let proc_name = active_x11_process(&ctrl_conn, root);
-                    engine.process_event(InputEvent::KeyDown {
-                        key: KeyStroke {
-                            scancode: sc,
-                            shift,
-                            caps_lock: caps,
-                            altgr,
-                            produced_len: 0,
-                        },
+
+            // Never process bare modifier/lock key presses on X11
+            if matches!(detail, 37 | 50 | 62 | 64 | 66 | 105 | 108 | 133 | 134) {
+                continue;
+            }
+
+            let shift = (state_mask & 0x01) != 0;
+            let caps = (state_mask & 0x02) != 0;
+            let ctrl = (state_mask & 0x04) != 0;
+            let alt = (state_mask & 0x08) != 0;
+            let altgr = (state_mask & 0x80) != 0;
+
+            // Ctrl+Z (evdev keycode 52) Undo
+            if ctrl && !alt && !shift && detail == 52 && engine.has_pending_undo(ts) {
+                if let EngineAction::UndoReplace {
+                    target_layout,
+                    backspace_count,
+                    restore_text,
+                    ..
+                } = engine.process_event(InputEvent::UndoPressed { timestamp_ms: ts })
+                {
+                    if let Some(tmap) = engine.layouts.by_id(target_layout).cloned() {
+                        ignore_until_ms = now_ms() + 120;
+                        switch_x11_group(&ctrl_conn, target_layout);
+                        xtest_send_backspaces_and_keys(
+                            &ctrl_conn,
+                            root,
+                            backspace_count,
+                            &tmap,
+                            &restore_text,
+                            None,
+                        );
+                    }
+                    continue;
+                }
+            }
+
+            if ctrl || alt {
+                engine.process_event(InputEvent::ResetContext);
+                continue;
+            }
+
+            let cur_group = current_x11_group(&ctrl_conn);
+            let action = match detail {
+                22 => engine.process_event(InputEvent::Backspace),
+                110 | 111 | 113 | 114 | 115 | 116 => engine.process_event(InputEvent::CursorNavigated),
+                65 | 36 | 23 => {
+                    let ch = match detail {
+                        36 => '\r',
+                        23 => '\t',
+                        _ => ' ',
+                    };
+                    let proc_name = active_x11_process(&ctrl_conn, root, active_atom, pid_atom);
+                    engine.process_event(InputEvent::Delimiter {
+                        ch,
                         current_layout: cur_group,
                         process_name: proc_name,
                         is_password: false,
                         is_fullscreen_game: false,
                         timestamp_ms: ts,
                     })
-                } else {
-                    EngineAction::None
                 }
-            }
-        };
+                kc => {
+                    let sc = x11_keycode_to_scancode(kc);
+                    if (0x02..=0x35).contains(&sc) || sc == 0x56 {
+                        let proc_name = active_x11_process(&ctrl_conn, root, active_atom, pid_atom);
+                        engine.process_event(InputEvent::KeyDown {
+                            key: KeyStroke {
+                                scancode: sc,
+                                shift,
+                                caps_lock: caps,
+                                altgr,
+                                produced_len: 0,
+                            },
+                            current_layout: cur_group,
+                            process_name: proc_name,
+                            is_password: false,
+                            is_fullscreen_game: false,
+                            timestamp_ms: ts,
+                        })
+                    } else {
+                        EngineAction::None
+                    }
+                }
+            };
 
-        match action {
-            EngineAction::AutoReplace {
-                target_layout,
-                backspace_count,
-                replacement,
-                delimiter,
-                ..
-            } => {
-                if let Some(tmap) = engine.layouts.by_id(target_layout).cloned() {
-                    let extra = if delimiter.is_some() { 1 } else { 0 };
-                    ignore_until_ms = now_ms() + 140;
+            match action {
+                EngineAction::AutoReplace {
+                    target_layout,
+                    backspace_count,
+                    replacement,
+                    delimiter,
+                    ..
+                } => {
+                    if let Some(tmap) = engine.layouts.by_id(target_layout).cloned() {
+                        let extra = if delimiter.is_some() { 1 } else { 0 };
+                        ignore_until_ms = now_ms() + 140;
+                        switch_x11_group(&ctrl_conn, target_layout);
+                        xtest_send_backspaces_and_keys(
+                            &ctrl_conn,
+                            root,
+                            backspace_count + extra,
+                            &tmap,
+                            &replacement,
+                            delimiter,
+                        );
+                    }
+                }
+                EngineAction::FixCapsLock {
+                    backspace_count,
+                    replacement,
+                    delimiter,
+                    ..
+                } => {
+                    if let Some(tmap) = engine.layouts.by_id(cur_group).cloned() {
+                        let extra = if delimiter.is_some() { 1 } else { 0 };
+                        ignore_until_ms = now_ms() + 140;
+                        xtest_send_backspaces_and_keys(
+                            &ctrl_conn,
+                            root,
+                            backspace_count + extra,
+                            &tmap,
+                            &replacement,
+                            delimiter,
+                        );
+                    }
+                }
+                EngineAction::SwitchOnly { target_layout, .. } => {
                     switch_x11_group(&ctrl_conn, target_layout);
-                    xtest_send_backspaces_and_keys(
-                        &ctrl_conn,
-                        root,
-                        backspace_count + extra,
-                        &tmap,
-                        &replacement,
-                        delimiter,
-                    );
                 }
+                _ => {}
             }
-            EngineAction::FixCapsLock {
-                backspace_count,
-                replacement,
-                delimiter,
-                ..
-            } => {
-                if let Some(tmap) = engine.layouts.by_id(cur_group).cloned() {
-                    let extra = if delimiter.is_some() { 1 } else { 0 };
-                    ignore_until_ms = now_ms() + 140;
-                    xtest_send_backspaces_and_keys(
-                        &ctrl_conn,
-                        root,
-                        backspace_count + extra,
-                        &tmap,
-                        &replacement,
-                        delimiter,
-                    );
-                }
-            }
-            EngineAction::SwitchOnly { target_layout, .. } => {
-                switch_x11_group(&ctrl_conn, target_layout);
-            }
-            _ => {}
         }
     }
 

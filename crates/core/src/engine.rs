@@ -245,8 +245,10 @@ impl<'a> Engine<'a> {
                     return EngineAction::None;
                 }
 
-                // WASD / held-key repeat protection: 3+ identical scancodes in a row -> game/repeat, ignore!
-                if key.scancode == self.last_scancode {
+                // WASD / held-key repeat protection: 3+ identical WASD/letter repeats -> game hold, ignore!
+                // Never wipe on ellipsis `...` (scancode 0x34/0x35) so `ghbdtn...` -> `привет...` works!
+                let is_ellipsis_key = matches!(key.scancode, 0x34 | 0x35) && !key.shift;
+                if !is_ellipsis_key && key.scancode == self.last_scancode {
                     self.repeat_streak = self.repeat_streak.saturating_add(1);
                     if self.repeat_streak >= 3 {
                         self.buffer.clear();
@@ -273,11 +275,16 @@ impl<'a> Engine<'a> {
                 }
 
                 let cur_out = cur_map.map(|l| l.map_key(k)).unwrap_or("");
+                let is_letter_anywhere = self.layouts.is_letter_in_any_layout(k);
+
+                // Ignore unmapped/modifier scancodes that produce no output in any layout
+                if cur_out.is_empty() && !is_letter_anywhere {
+                    return EngineAction::None;
+                }
+
                 if k.produced_len == 0 {
                     k.produced_len = cur_out.encode_utf16().count().max(1) as u8;
                 }
-
-                let is_letter_anywhere = self.layouts.is_letter_in_any_layout(k);
 
                 // Sentence-ending & layout-shifted trailing punctuation that is NOT a letter in ANY layout.
                 // Handles BOTH `cjukfcty&` (RU Shift+7 -> `?`) AND `cjukfcty?` (EN Shift+/ -> `?`),
@@ -304,9 +311,10 @@ impl<'a> Engine<'a> {
                     );
                 }
 
-                let is_alnum = cur_out
-                    .chars()
-                    .all(|c| c.is_alphanumeric() || c == '-' || c == '_');
+                let is_alnum = !cur_out.is_empty()
+                    && cur_out
+                        .chars()
+                        .all(|c| c.is_alphanumeric() || c == '-' || c == '_');
 
                 if is_letter_anywhere
                     || is_alnum
@@ -808,6 +816,9 @@ impl<'a> Engine<'a> {
     }
 
     fn handle_manual_convert(&mut self, current_layout: LayoutId, timestamp_ms: u64) -> EngineAction {
+        if !self.config.enabled {
+            return EngineAction::None;
+        }
         let (keys, bs_count, had_delim) = if !self.buffer.is_empty() {
             let k = self.buffer.as_slice().to_vec();
             let bs = self.buffer.total_backspace_count();

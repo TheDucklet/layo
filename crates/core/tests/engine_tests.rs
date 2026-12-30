@@ -20,8 +20,9 @@ use layo_core::packs::{registry_all, registry_for_languages};
 fn build_en_layout() -> LayoutMap {
     let mut m = LayoutMap::new(1, "en", ScriptFamily::Latin, false);
     let pairs = [
-        (0x02, "1", "!"), (0x05, "4", "$"), (0x07, "6", "^"), (0x08, "7", "&"),
-        (0x0A, "9", "("), (0x0B, "0", ")"), (0x0C, "-", "_"),
+        (0x02, "1", "!"), (0x03, "2", "@"), (0x04, "3", "#"), (0x05, "4", "$"),
+        (0x07, "6", "^"), (0x08, "7", "&"), (0x0A, "9", "("), (0x0B, "0", ")"),
+        (0x0C, "-", "_"), (0x0D, "=", "+"),
         (0x10, "q", "Q"), (0x11, "w", "W"), (0x12, "e", "E"), (0x13, "r", "R"),
         (0x14, "t", "T"), (0x15, "y", "Y"), (0x16, "u", "U"), (0x17, "i", "I"),
         (0x18, "o", "O"), (0x19, "p", "P"), (0x1A, "[", "{"), (0x1B, "]", "}"),
@@ -737,4 +738,97 @@ fn test_v032_typo_poroboval_nachat_and_hyphen_chtoto_after_click() {
     engine.process_event(InputEvent::ResetContext);
     assert_eq!(type_word(&mut engine, "супер", 2), EngineAction::None);
     assert_eq!(type_word(&mut engine, "дупер", 2), EngineAction::None);
+}
+
+#[test]
+fn test_v033_contractions_quotes_trailing_punct_modifiers_and_toml() {
+    let reg = registry_for_languages(&["en", "ru"]);
+    let table = LayoutTable::new(vec![build_en_layout(), build_ru_layout()]);
+    let mut engine = Engine::new(Config::default(), table.clone(), reg);
+
+    // 1. English & French contractions + quoted valid words MUST NEVER switch!
+    for safe_en in [
+        "don't", "can't", "it's", "I'm", "you're", "we'll", "won't", "that's", "what's",
+        "c'est", "l'homme", "d'accord", "j'aime", "n'est", "\"hello\"", "'hello'",
+        "hello.", "hello,", ":)", ";)", "xD", "node.js", "C#", "C++",
+    ] {
+        engine.process_event(InputEvent::ResetContext);
+        assert_eq!(
+            type_word(&mut engine, safe_en, 1),
+            EngineAction::None,
+            "Valid EN/FR/quoted token `{}` was falsely switched!",
+            safe_en
+        );
+    }
+
+    // 2. Trailing `.` `,` `...` disambiguation: real Russian words vs sentence punctuation!
+    for (typed, expected) in [
+        ("ghbdtn.", "привет."),
+        ("ghbdtn,", "привет,"),
+        ("ghbdtn...", "привет..."),
+        ("cjukfcty.", "согласен."),
+        ("cjukfcty,", "согласен,"),
+        ("vty.", "меню"),
+        ("rke,", "клуб"),
+        ("kj,", "лоб"),
+        ("pe,", "зуб"),
+        ("le,", "дуб"),
+        ("gjvjom.", "помощью"),
+        (",jkmie.", "большую"),
+        ("dc`", "всё"),
+        ("t`", "её"),
+        ("vj`", "моё"),
+        ("ndj`", "твоё"),
+        ("lf", "да"),
+        ("'ne", "эту"),
+        ("j,", "об"),
+        ("e;", "уж"),
+        ("ve;", "муж"),
+        ("htitybt", "решение"),
+        ("ctreyle", "секунду"),
+    ] {
+        engine.process_event(InputEvent::ResetContext);
+        match type_word(&mut engine, typed, 1) {
+            EngineAction::AutoReplace { replacement, .. } => {
+                assert_eq!(replacement, expected, "expected `{}` -> `{}`", typed, expected);
+            }
+            other => panic!("expected `{}` -> `{}`, got {:?}", typed, expected, other),
+        }
+    }
+
+    // 3. Phantom modifier scancodes (`0x2A` LShift, `0x1D` LCtrl) MUST NOT inflate backspace_count or block Ctrl+Z Undo!
+    engine.process_event(InputEvent::ResetContext);
+    let phantom_shift = KeyStroke { scancode: 0x2A, shift: true, caps_lock: false, altgr: false, produced_len: 0 };
+    let phantom_ctrl = KeyStroke { scancode: 0x1D, shift: false, caps_lock: false, altgr: false, produced_len: 0 };
+    engine.process_event(InputEvent::KeyDown {
+        key: phantom_shift,
+        current_layout: 1,
+        process_name: "Telegram.exe".into(),
+        is_password: false,
+        is_fullscreen_game: false,
+        timestamp_ms: 8000,
+    });
+    match type_word(&mut engine, "Ghbdtn", 1) {
+        EngineAction::AutoReplace { replacement, backspace_count, .. } => {
+            assert_eq!(replacement, "Привет");
+            assert_eq!(backspace_count, 6, "LShift inflated backspace_count!");
+        }
+        other => panic!("expected Привет with bs=6, got {:?}", other),
+    }
+    // Pressing LCtrl before Z must NOT fill buffer or block Undo!
+    engine.process_event(InputEvent::KeyDown {
+        key: phantom_ctrl,
+        current_layout: 2,
+        process_name: "Telegram.exe".into(),
+        is_password: false,
+        is_fullscreen_game: false,
+        timestamp_ms: 1500,
+    });
+    assert!(engine.has_pending_undo(1600), "LCtrl blocked Ctrl+Z Undo!");
+
+    // 4. Config TOML `#` inside quotes (e.g. `C#.exe`) must NOT be truncated!
+    let toml_sample = "[app_rules]\n\"C#.exe\" = \"manual_only\" # inline comment\n";
+    let parsed = Config::parse_toml(toml_sample);
+    assert_eq!(parsed.app_rules.len(), 1);
+    assert_eq!(parsed.app_rules[0].process_name, "C#.exe");
 }

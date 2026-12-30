@@ -159,7 +159,18 @@ impl Config {
         let mut saw_app_rules_section = false;
 
         for raw_line in input.lines() {
-            let line = raw_line.split('#').next().unwrap_or("").trim();
+            // Strip `#` comments ONLY outside double-quoted strings (preserves app names like `C#.exe`!)
+            let mut in_quotes = false;
+            let mut comment_pos = raw_line.len();
+            for (idx, ch) in raw_line.char_indices() {
+                if ch == '"' {
+                    in_quotes = !in_quotes;
+                } else if ch == '#' && !in_quotes {
+                    comment_pos = idx;
+                    break;
+                }
+            }
+            let line = raw_line[..comment_pos].trim();
             if line.is_empty() {
                 continue;
             }

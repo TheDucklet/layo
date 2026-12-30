@@ -1,5 +1,5 @@
-//! Foreground window context, 4-signal gaming detector, lazy MSAA caret locator,
-//! screen-luminance auto-theming, OS UI language detection, and working-set trimming.
+//! Foreground window context, 4-signal gaming detector, lazy COM-initialized MSAA caret locator,
+//! multi-monitor safe clamping, OS UI language detection, and working-set trimming.
 
 use crate::CaretRect;
 use crate::windows::layout::langid_to_iso639;
@@ -11,6 +11,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     ClientToScreen, GetDC, GetMonitorInfoW, GetPixel, MonitorFromPoint, MonitorFromWindow,
     ReleaseDC, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
+use windows_sys::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::System::Memory::SetProcessWorkingSetSizeEx;
 use windows_sys::Win32::System::Registry::{
@@ -23,9 +24,9 @@ use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_RUNNING_D3D_FULL_SCREEN};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     FindWindowW, GetClipCursor, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo,
-    GetSystemMetrics, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId,
+    GetSystemMetrics, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsZoomed,
     SetForegroundWindow, ShowWindow, GUITHREADINFO, GWL_STYLE, SM_CXVIRTUALSCREEN,
-    SM_CYVIRTUALSCREEN, SW_RESTORE, WS_CAPTION,
+    SM_CYVIRTUALSCREEN, SW_RESTORE, WS_CAPTION, WS_THICKFRAME,
 };
 
 const ES_PASSWORD: i32 = 0x0020;
@@ -53,6 +54,7 @@ struct Variant {
     r2: u16,
     r3: u16,
     val: i64,
+    #[cfg(target_pointer_width = "64")]
     pad: i64,
 }
 
@@ -66,9 +68,18 @@ type AccessibleObjectFromWindowFn = unsafe extern "system" fn(
 // Lazy-loaded `oleacc.dll` function pointer (0 = uninitialized, 1 = unavailable, else fn ptr)
 static OLEACC_FN: AtomicUsize = AtomicUsize::new(0);
 
-/// Lazily resolve `oleacc.dll!AccessibleObjectFromWindow` ONLY when Tier 1 caret fails!
-/// Avoids mapping oleacc/COM DLLs into the daemon at startup (saves ~600 KB Private RAM!).
+/// Lazily initialize STA COM on the calling thread and resolve `oleacc.dll!AccessibleObjectFromWindow`
+/// ONLY when Tier 1 caret fails! Avoids mapping oleacc/COM DLLs into the daemon at startup!
 unsafe fn get_oleacc_fn() -> Option<AccessibleObjectFromWindowFn> {
+    std::thread_local! {
+        static COM_INIT: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+    }
+    COM_INIT.with(|flag| {
+        if !flag.get() {
+            let _ = CoInitializeEx(core::ptr::null(), COINIT_APARTMENTTHREADED as u32);
+            flag.set(true);
+        }
+    });
     let cached = OLEACC_FN.load(Ordering::Relaxed);
     if cached == 1 {
         return None;
@@ -103,12 +114,19 @@ unsafe fn query_msaa_caret(hwnd: HWND) -> Option<CaretRect> {
     let func = get_oleacc_fn()?;
     let mut acc_ptr: *mut c_void = core::ptr::null_mut();
     let hr = func(hwnd, OBJID_CARET, &IID_IACCESSIBLE, &mut acc_ptr);
-    if hr != 0 || acc_ptr.is_null() {
+    if acc_ptr.is_null() {
         return None;
     }
 
     let vtable = *(acc_ptr as *const *const usize);
     let release_fn: extern "system" fn(*mut c_void) -> u32 = core::mem::transmute(*vtable.add(2));
+
+    // Always Release COM pointer even on S_FALSE (1) to prevent cross-process proxy leaks!
+    if hr != 0 {
+        release_fn(acc_ptr);
+        return None;
+    }
+
     let acc_location_fn: extern "system" fn(
         *mut c_void,
         *mut i32,
@@ -123,11 +141,12 @@ unsafe fn query_msaa_caret(hwnd: HWND) -> Option<CaretRect> {
     let mut w = 0i32;
     let mut h = 0i32;
     let child_self = Variant {
-        vt: 3,
+        vt: 3, // VT_I4 (CHILDID_SELF = 0)
         r1: 0,
         r2: 0,
         r3: 0,
         val: 0,
+        #[cfg(target_pointer_width = "64")]
         pad: 0,
     };
 
@@ -152,11 +171,32 @@ pub fn system_ui_lang() -> &'static str {
     langid_to_iso639(lang_id)
 }
 
-/// Hint Windows to trim startup working-set pages once initialization completes.
+/// Hint Windows to trim working-set pages so background daemon stays lean (< 2 MB RAM).
 pub fn trim_memory() {
     unsafe {
         SetProcessWorkingSetSizeEx(GetCurrentProcess(), usize::MAX, usize::MAX, 0);
     }
+}
+
+/// Query `(exe_filename, full_path_lowercase)` for a given Win32 `pid` using a 1024-char buffer.
+unsafe fn process_info_for_pid(pid: u32) -> (String, String) {
+    if pid == 0 {
+        return (String::new(), String::new());
+    }
+    let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+    if handle.is_null() {
+        return (String::new(), String::new());
+    }
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    let ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len);
+    CloseHandle(handle);
+    if ok == 0 || len == 0 {
+        return (String::new(), String::new());
+    }
+    let full = String::from_utf16_lossy(&buf[..len as usize]);
+    let name = full.rsplit('\\').next().unwrap_or(&full).to_string();
+    (name, full.to_ascii_lowercase())
 }
 
 /// Get `(exe_filename, full_path_lowercase)` of the foreground window.
@@ -168,35 +208,32 @@ pub fn active_process_info() -> (String, String) {
         }
         let mut pid = 0u32;
         GetWindowThreadProcessId(hwnd, &mut pid);
-        if pid == 0 {
-            return (String::new(), String::new());
-        }
-        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if handle.is_null() {
-            return (String::new(), String::new());
-        }
-        let mut buf = [0u16; 260];
-        let mut len = buf.len() as u32;
-        let ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len);
-        CloseHandle(handle);
-        if ok == 0 || len == 0 {
-            return (String::new(), String::new());
-        }
-        let full = String::from_utf16_lossy(&buf[..len as usize]);
-        let name = full.rsplit('\\').next().unwrap_or(&full).to_string();
-        (name, full.to_ascii_lowercase())
+        process_info_for_pid(pid)
     }
 }
 
-/// If a Layo Settings window is already open, restore and focus it and return `true`.
+/// If a Layo Settings window (owned by our Layo executable, NOT an Explorer folder named `"Layo"`!)
+/// is already open, focus it (restoring only if minimized) and return `true`.
 pub fn focus_existing_settings_window() -> bool {
     let title: Vec<u16> = "Layo\0".encode_utf16().collect();
+    let self_name = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()))
+        .unwrap_or_else(|| "layo.exe".into());
+
     unsafe {
         let hwnd = FindWindowW(core::ptr::null(), title.as_ptr());
         if !hwnd.is_null() {
-            ShowWindow(hwnd, SW_RESTORE);
-            SetForegroundWindow(hwnd);
-            return true;
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            let (proc_name, _) = process_info_for_pid(pid);
+            if proc_name.to_ascii_lowercase() == self_name {
+                if IsIconic(hwnd) != 0 {
+                    ShowWindow(hwnd, SW_RESTORE);
+                }
+                SetForegroundWindow(hwnd);
+                return true;
+            }
         }
     }
     false
@@ -204,7 +241,8 @@ pub fn focus_existing_settings_window() -> bool {
 
 /// 4-signal modern PC game detector (catches exclusive D3D fullscreen, cursor-locked 3D games,
 /// windowed Steam/Epic/Riot/Roblox/Battle.net/Xbox games, and true borderless fullscreen games).
-/// Never uses `CURSOR_SHOWING == 0` because Windows hides the mouse cursor while typing by default!
+/// Never uses `CURSOR_SHOWING == 0` (Windows hides cursor while typing!) and never false-positives
+/// on maximized custom-titlebar desktop apps!
 pub fn is_gaming_context(process_name: &str, full_path_lower: &str) -> bool {
     unsafe {
         // Signal 1: Exclusive D3D fullscreen
@@ -241,7 +279,10 @@ pub fn is_gaming_context(process_name: &str, full_path_lower: &str) -> bool {
                 | "brave.exe"
                 | "opera.exe"
                 | "vivaldi.exe"
+                | "browser.exe"
+                | "arc.exe"
                 | "code.exe"
+                | "cursor.exe"
                 | "telegram.exe"
                 | "discord.exe"
                 | "windowsterminal.exe"
@@ -252,6 +293,7 @@ pub fn is_gaming_context(process_name: &str, full_path_lower: &str) -> bool {
                 | "obsidian.exe"
                 | "notion.exe"
                 | "slack.exe"
+                | "spotify.exe"
                 | "layo.exe"
                 | "powershell.exe"
                 | "pwsh.exe"
@@ -260,7 +302,6 @@ pub fn is_gaming_context(process_name: &str, full_path_lower: &str) -> bool {
         );
 
         // Signal 3: Active cursor confinement (`ClipCursor`) used by 3D/FPS/MOBA/RTS games
-        // (ignores known desktop apps so window drag/menus never falsely trigger)
         if !is_known_desktop_app && !proc_l.is_empty() {
             let mut clip: RECT = core::mem::zeroed();
             if GetClipCursor(&mut clip) != 0 {
@@ -279,14 +320,15 @@ pub fn is_gaming_context(process_name: &str, full_path_lower: &str) -> bool {
             }
         }
 
-        // Signal 4: Borderless fullscreen windowed game (covers full monitor including taskbar,
-        // has no caption bar, and is not a known desktop app)
+        // Signal 4: True borderless fullscreen game (non-maximized, no caption, no thick resize frame,
+        // covers entire monitor rect)
         if !is_known_desktop_app && !proc_l.is_empty() {
             let hwnd = GetForegroundWindow();
-            if !hwnd.is_null() {
+            if !hwnd.is_null() && IsZoomed(hwnd) == 0 {
                 let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
                 let has_caption = (style & WS_CAPTION) == WS_CAPTION;
-                if !has_caption {
+                let has_resize_frame = (style & WS_THICKFRAME) != 0;
+                if !has_caption && !has_resize_frame {
                     let mut wrc: RECT = core::mem::zeroed();
                     let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
                     if !hmon.is_null() && GetWindowRect(hwnd, &mut wrc) != 0 {
@@ -331,7 +373,7 @@ pub fn is_password_field() -> bool {
     }
 }
 
-/// Accurate caret locator (Win32 -> lazy MSAA OBJID_CARET -> mouse cursor fallback).
+/// Accurate caret locator (Win32 -> lazy COM MSAA OBJID_CARET -> mouse cursor fallback).
 pub fn caret_screen_rect() -> Option<CaretRect> {
     unsafe {
         let hwnd = GetForegroundWindow();
@@ -385,24 +427,65 @@ pub fn caret_screen_rect() -> Option<CaretRect> {
     }
 }
 
-/// Sample 1 screen pixel near `(x, y)` to detect whether the active editor/app is Dark or Light!
-/// Takes ~5µs and 0 bytes RAM so the Sonoma bubble matches Dark Discord even on Light Windows.
+/// Read Windows `AppsUseLightTheme` registry key (`true` = Dark Mode, `false` = Light Mode).
+pub fn is_system_dark_mode() -> bool {
+    unsafe {
+        let subkey: Vec<u16> =
+            "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize\0"
+                .encode_utf16()
+                .collect();
+        let valname: Vec<u16> = "AppsUseLightTheme\0".encode_utf16().collect();
+        let mut hkey = core::ptr::null_mut();
+        let mut dark = true;
+        if RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_READ, &mut hkey) == 0 {
+            let mut data: u32 = 1;
+            let mut size = core::mem::size_of::<u32>() as u32;
+            if RegQueryValueExW(
+                hkey,
+                valname.as_ptr(),
+                core::ptr::null(),
+                core::ptr::null_mut(),
+                &mut data as *mut u32 as *mut u8,
+                &mut size,
+            ) == 0
+            {
+                dark = data == 0;
+            }
+            RegCloseKey(hkey);
+        }
+        dark
+    }
+}
+
+/// Sample 3 pixels slightly away from the caret to determine median background darkness
+/// (avoids flipping theme if 1 pixel lands on a text glyph or cursor!).
 pub fn sample_is_dark_at(x: i32, y: i32) -> Option<bool> {
     unsafe {
         let hdc = GetDC(core::ptr::null_mut());
         if hdc.is_null() {
             return None;
         }
-        let col = GetPixel(hdc, x, y);
-        ReleaseDC(core::ptr::null_mut(), hdc);
-        if col == 0xFFFF_FFFF {
-            return None;
+        let mut dark_votes = 0u8;
+        let mut valid = 0u8;
+        for (dx, dy) in [(14, 2), (22, 2), (14, 10)] {
+            let col = GetPixel(hdc, x + dx, y + dy);
+            if col != 0xFFFF_FFFF {
+                let r = (col & 0xFF) as u32;
+                let g = ((col >> 8) & 0xFF) as u32;
+                let b = ((col >> 16) & 0xFF) as u32;
+                let luma = (r * 299 + g * 587 + b * 114) / 1000;
+                if luma < 128 {
+                    dark_votes += 1;
+                }
+                valid += 1;
+            }
         }
-        let r = (col & 0xFF) as u32;
-        let g = ((col >> 8) & 0xFF) as u32;
-        let b = ((col >> 16) & 0xFF) as u32;
-        let luma = (r * 299 + g * 587 + b * 114) / 1000;
-        Some(luma < 128)
+        ReleaseDC(core::ptr::null_mut(), hdc);
+        if valid == 0 {
+            None
+        } else {
+            Some(dark_votes * 2 >= valid)
+        }
     }
 }
 
@@ -419,11 +502,20 @@ pub fn active_dpi_scale() -> f32 {
     }
 }
 
-pub fn clamp_to_monitor(x: i32, y: i32, w: i32, h: i32) -> (i32, i32) {
+/// Clamp `(x, y, w, h)` to the work area of the monitor containing `(anchor_x, anchor_y)`.
+/// Preserves negative coordinates on left/top secondary monitors!
+pub fn clamp_to_monitor_anchored(
+    anchor_x: i32,
+    anchor_y: i32,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+) -> (i32, i32) {
     unsafe {
-        let hmon = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
+        let hmon = MonitorFromPoint(POINT { x: anchor_x, y: anchor_y }, MONITOR_DEFAULTTONEAREST);
         if hmon.is_null() {
-            return (x.max(4), y.max(4));
+            return (x, y);
         }
         let mut mi: MONITORINFO = core::mem::zeroed();
         mi.cbSize = core::mem::size_of::<MONITORINFO>() as u32;
@@ -433,36 +525,6 @@ pub fn clamp_to_monitor(x: i32, y: i32, w: i32, h: i32) -> (i32, i32) {
             let cy = y.clamp(wa.top + 4, (wa.bottom - h - 4).max(wa.top + 4));
             return (cx, cy);
         }
-        (x.max(4), y.max(4))
-    }
-}
-
-/// Returns true if Windows is currently using Dark Mode for apps.
-pub fn is_system_dark_mode() -> bool {
-    unsafe {
-        let subkey: Vec<u16> = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize\0"
-            .encode_utf16()
-            .collect();
-        let valname: Vec<u16> = "AppsUseLightTheme\0".encode_utf16().collect();
-        let mut hkey = core::ptr::null_mut();
-        if RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_READ, &mut hkey) != 0 {
-            return true;
-        }
-        let mut data: u32 = 1;
-        let mut size = core::mem::size_of::<u32>() as u32;
-        let ok = RegQueryValueExW(
-            hkey,
-            valname.as_ptr(),
-            core::ptr::null(),
-            core::ptr::null_mut(),
-            &mut data as *mut u32 as *mut u8,
-            &mut size,
-        );
-        RegCloseKey(hkey);
-        if ok == 0 {
-            data == 0
-        } else {
-            true
-        }
+        (x, y)
     }
 }

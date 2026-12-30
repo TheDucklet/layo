@@ -1,33 +1,40 @@
 //! Sleek macOS Sonoma-style floating micro-bubble (`EN→RU` or `RU`),
-//! floating top-right directly above the replaced word with:
-//! - True smooth premultiplied anti-aliased text (zero jagged GDI fringes!)
-//! - Soft subtle drop shadow + 1px inner glass rim
-//! - Automatic theme sync (respects System/Light/Dark + samples active editor luminance!)
-//! - Gentle 3px float-up fade animation, compact 44×17 px size, 128 KB thread stack, 0% idle CPU.
+//! driven by a true non-blocking Win32 `GetMessageW` + `SetTimer` message loop:
+//! - NEVER blocks `HWND_BROADCAST` or Windows shutdown/logoff!
+//! - Renders the anti-aliased SDF + text DIBSection ONCE per bubble and reuses it across fade frames
+//! - Calls `UpdateLayeredWindow` BEFORE `SWP_SHOWWINDOW` (zero stale-frame flash!)
+//! - Anchors monitor clamping to the raw caret point (multi-monitor & negative-coord safe)
+//! - Calls `trim_memory()` when idle so Private RAM stays strictly < 2.0 MB permanently.
 
 use crate::windows::context::{
-    active_dpi_scale, caret_screen_rect, clamp_to_monitor, is_system_dark_mode, sample_is_dark_at,
+    active_dpi_scale, caret_screen_rect, clamp_to_monitor_anchored, is_system_dark_mode,
+    sample_is_dark_at, trim_memory,
 };
 use layo_core::config::OsdStyle;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::cell::RefCell;
+use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, DrawTextW,
     SelectObject, SetBkMode, SetTextColor, AC_SRC_ALPHA, AC_SRC_OVER, ANTIALIASED_QUALITY,
     BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, DT_CENTER, DT_SINGLELINE,
-    DT_VCENTER, FW_SEMIBOLD, TRANSPARENT,
+    DT_VCENTER, FW_SEMIBOLD, HBITMAP, HDC, TRANSPARENT,
 };
+use windows_sys::Win32::System::Com::CoUninitialize;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, PeekMessageW, RegisterClassW, SetWindowPos,
-    ShowWindow, TranslateMessage, UpdateLayeredWindow, HWND_TOPMOST, MSG, PM_REMOVE, SWP_NOACTIVATE,
-    SWP_SHOWWINDOW, SW_HIDE, ULW_ALPHA, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, KillTimer, PostMessageW,
+    RegisterClassW, SetTimer, SetWindowPos, ShowWindow, TranslateMessage, UpdateLayeredWindow,
+    HWND_TOPMOST, MSG, SWP_NOACTIVATE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, ULW_ALPHA, WM_APP,
+    WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 const SHADOW_PAD: i32 = 5;
+const WM_OSD_SHOW: u32 = WM_APP + 11;
+const TIMER_ANIM: usize = 1;
 
 #[derive(Clone, Debug)]
 struct OsdRequest {
@@ -40,17 +47,21 @@ struct OsdRequest {
 
 #[derive(Clone)]
 pub struct OsdController {
-    tx: Sender<OsdRequest>,
+    pending: Arc<Mutex<Option<OsdRequest>>>,
+    hwnd: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl OsdController {
     pub fn spawn() -> Self {
-        let (tx, rx) = mpsc::channel::<OsdRequest>();
+        let pending = Arc::new(Mutex::new(None));
+        let hwnd = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let p_clone = pending.clone();
+        let h_clone = hwnd.clone();
         let _ = thread::Builder::new()
             .name("layo-osd".into())
-            .stack_size(128 * 1024)
-            .spawn(move || osd_thread_main(rx));
-        Self { tx }
+            .stack_size(256 * 1024)
+            .spawn(move || osd_thread_main(p_clone, h_clone));
+        Self { pending, hwnd }
     }
 
     pub fn show(
@@ -63,7 +74,6 @@ impl OsdController {
         duration_ms: u32,
     ) {
         let (label, w, h) = if from_badge == to_badge {
-            // e.g. CapsLock fix ("Aa")
             (to_badge.to_string(), 28, 17)
         } else {
             match style {
@@ -74,14 +84,64 @@ impl OsdController {
                 }
             }
         };
-        let _ = self.tx.send(OsdRequest {
-            label,
-            pill_w: w,
-            pill_h: h,
-            theme: theme.to_string(),
-            duration_ms,
-        });
+        if let Ok(mut guard) = self.pending.lock() {
+            *guard = Some(OsdRequest {
+                label,
+                pill_w: w,
+                pill_h: h,
+                theme: theme.to_string(),
+                duration_ms,
+            });
+        }
+        let h = self.hwnd.load(std::sync::atomic::Ordering::Acquire) as HWND;
+        if !h.is_null() {
+            unsafe {
+                PostMessageW(h, WM_OSD_SHOW, 0, 0);
+            }
+        }
     }
+}
+
+struct CachedSurface {
+    mem_dc: HDC,
+    hbm: HBITMAP,
+    old_bm: *mut core::ffi::c_void,
+    cw: i32,
+    ch: i32,
+}
+
+impl Drop for CachedSurface {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.mem_dc.is_null() {
+                SelectObject(self.mem_dc, self.old_bm);
+                if !self.hbm.is_null() {
+                    DeleteObject(self.hbm);
+                }
+                DeleteDC(self.mem_dc);
+            }
+        }
+    }
+}
+
+struct ActiveBubble {
+    base_x: i32,
+    base_y: i32,
+    scale: f32,
+    started: Instant,
+    total_ms: u32,
+    surface: CachedSurface,
+    visible: bool,
+    last_frame: Option<(u8, i32)>,
+}
+
+struct OsdThreadState {
+    pending: Arc<Mutex<Option<OsdRequest>>>,
+    active: Option<ActiveBubble>,
+}
+
+thread_local! {
+    static OSD_STATE: RefCell<Option<OsdThreadState>> = const { RefCell::new(None) };
 }
 
 unsafe extern "system" fn osd_wnd_proc(
@@ -90,23 +150,152 @@ unsafe extern "system" fn osd_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    DefWindowProcW(hwnd, msg, wparam, lparam)
+    match msg {
+        WM_OSD_SHOW => {
+            OSD_STATE.with(|cell| {
+                if let Some(st) = cell.borrow_mut().as_mut() {
+                    let req = st.pending.lock().ok().and_then(|mut g| g.take());
+                    if let Some(req) = req {
+                        st.active = build_active_bubble(req);
+                        if st.active.is_some() {
+                            tick_bubble(hwnd, st);
+                            SetTimer(hwnd, TIMER_ANIM, 16, None);
+                        }
+                    }
+                }
+            });
+            0
+        }
+        WM_TIMER if wparam == TIMER_ANIM => {
+            OSD_STATE.with(|cell| {
+                if let Some(st) = cell.borrow_mut().as_mut() {
+                    tick_bubble(hwnd, st);
+                }
+            });
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
 }
 
-struct ActiveBubble {
-    label: String,
-    base_x: i32,
-    base_y: i32,
-    canvas_w: i32,
-    canvas_h: i32,
-    pad: i32,
-    scale: f32,
-    started: Instant,
-    total_ms: u32,
-    dark: bool,
+unsafe fn tick_bubble(hwnd: HWND, st: &mut OsdThreadState) {
+    let Some(ref mut b) = st.active else {
+        KillTimer(hwnd, TIMER_ANIM);
+        return;
+    };
+
+    let elapsed = b.started.elapsed().as_millis() as u32;
+    let fade_in = 85u32;
+    let fade_out = 200u32;
+
+    if elapsed >= b.total_ms {
+        KillTimer(hwnd, TIMER_ANIM);
+        ShowWindow(hwnd, SW_HIDE);
+        st.active = None;
+        // Trim any lazily mapped COM/oleacc working-set pages once bubble hides
+        trim_memory();
+        return;
+    }
+
+    let (alpha, y_offset) = if elapsed < fade_in {
+        let t = elapsed as f32 / fade_in as f32;
+        let ease = 1.0 - (1.0 - t).powi(3);
+        ((ease * 246.0) as u8, ((1.0 - ease) * 3.0 * b.scale).round() as i32)
+    } else if elapsed > b.total_ms.saturating_sub(fade_out) {
+        let rem = b.total_ms.saturating_sub(elapsed) as f32 / fade_out as f32;
+        let ease = rem * rem;
+        ((ease * 246.0) as u8, 0)
+    } else {
+        (246u8, 0)
+    };
+
+    if b.last_frame != Some((alpha, y_offset)) {
+        let pt_dst = POINT {
+            x: b.base_x,
+            y: b.base_y + y_offset,
+        };
+        let size = SIZE {
+            cx: b.surface.cw,
+            cy: b.surface.ch,
+        };
+        let pt_src = POINT { x: 0, y: 0 };
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: alpha,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+
+        // Update pixels & destination coordinates BEFORE showing window (zero stale-frame flash!)
+        UpdateLayeredWindow(
+            hwnd,
+            core::ptr::null_mut(),
+            &pt_dst,
+            &size,
+            b.surface.mem_dc,
+            &pt_src,
+            0,
+            &blend,
+            ULW_ALPHA,
+        );
+
+        if !b.visible {
+            SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                pt_dst.x,
+                pt_dst.y,
+                0,
+                0,
+                SWP_NOACTIVATE | SWP_NOSIZE | SWP_SHOWWINDOW,
+            );
+            b.visible = true;
+        }
+        b.last_frame = Some((alpha, y_offset));
+    }
 }
 
-fn osd_thread_main(rx: Receiver<OsdRequest>) {
+unsafe fn build_active_bubble(req: OsdRequest) -> Option<ActiveBubble> {
+    let scale = active_dpi_scale();
+    let pw = (req.pill_w as f32 * scale).round() as i32;
+    let ph = (req.pill_h as f32 * scale).round() as i32;
+    let pad = (SHADOW_PAD as f32 * scale).round() as i32;
+    let cw = pw + pad * 2;
+    let ch = ph + pad * 2;
+
+    let caret = caret_screen_rect();
+    let (anchor_x, anchor_y, raw_x, raw_y) = if let Some(rc) = caret {
+        (rc.x, rc.y, rc.x + 3 - pad, rc.y - ph - 4 - pad)
+    } else {
+        (48, 48, 48, 48)
+    };
+    let (bx, by) = clamp_to_monitor_anchored(anchor_x, anchor_y, raw_x, raw_y, cw, ch);
+
+    let dark = match req.theme.as_str() {
+        "dark" => true,
+        "light" => false,
+        _ => caret
+            .and_then(|rc| sample_is_dark_at(rc.x, rc.y))
+            .unwrap_or_else(is_system_dark_mode),
+    };
+
+    let surface = render_bubble_surface(&req.label, cw, ch, pad, scale, dark)?;
+    Some(ActiveBubble {
+        base_x: bx,
+        base_y: by,
+        scale,
+        started: Instant::now(),
+        total_ms: req.duration_ms.max(380),
+        surface,
+        visible: false,
+        last_frame: None,
+    })
+}
+
+fn osd_thread_main(
+    pending: Arc<Mutex<Option<OsdRequest>>>,
+    hwnd_out: Arc<std::sync::atomic::AtomicUsize>,
+) {
     unsafe {
         let hinst = GetModuleHandleW(core::ptr::null());
         let class_name: Vec<u16> = "LayoSonomaBubbleClass\0".encode_utf16().collect();
@@ -142,117 +331,43 @@ fn osd_thread_main(rx: Receiver<OsdRequest>) {
             return;
         }
 
-        let mut active: Option<ActiveBubble> = None;
+        OSD_STATE.with(|c| {
+            *c.borrow_mut() = Some(OsdThreadState {
+                pending,
+                active: None,
+            });
+        });
+        hwnd_out.store(hwnd as usize, std::sync::atomic::Ordering::Release);
 
-        let setup_bubble = |req: OsdRequest| -> ActiveBubble {
-            let scale = active_dpi_scale();
-            let pw = (req.pill_w as f32 * scale).round() as i32;
-            let ph = (req.pill_h as f32 * scale).round() as i32;
-            let pad = (SHADOW_PAD as f32 * scale).round() as i32;
-            let cw = pw + pad * 2;
-            let ch = ph + pad * 2;
-
-            let caret = caret_screen_rect();
-            // Position strictly top-right right above the replaced word's caret!
-            let (raw_x, raw_y) = if let Some(rc) = caret {
-                (rc.x + 3 - pad, rc.y - ph - 4 - pad)
-            } else {
-                (48, 48)
-            };
-            let (bx, by) = clamp_to_monitor(raw_x, raw_y, cw, ch);
-
-            let dark = match req.theme.as_str() {
-                "dark" => true,
-                "light" => false,
-                _ => {
-                    // Auto-sync to actual background behind caret (so dark Discord on light Windows gets a dark bubble!)
-                    caret
-                        .and_then(|rc| sample_is_dark_at(rc.x + 6, rc.y + (rc.height / 2)))
-                        .unwrap_or_else(is_system_dark_mode)
-                }
-            };
-
-            ActiveBubble {
-                label: req.label,
-                base_x: bx,
-                base_y: by,
-                canvas_w: cw,
-                canvas_h: ch,
-                pad,
-                scale,
-                started: Instant::now(),
-                total_ms: req.duration_ms.max(380),
-                dark,
-            }
-        };
-
-        loop {
-            let mut msg: MSG = core::mem::zeroed();
-            while PeekMessageW(&mut msg, core::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
-                TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-            }
-
-            if active.is_none() {
-                match rx.recv() {
-                    Ok(req) => active = Some(setup_bubble(req)),
-                    Err(_) => break,
-                }
-            } else {
-                while let Ok(req) = rx.try_recv() {
-                    active = Some(setup_bubble(req));
-                }
-            }
-
-            if let Some(ref b) = active {
-                let elapsed = b.started.elapsed().as_millis() as u32;
-                let fade_in = 85u32;
-                let fade_out = 200u32;
-                if elapsed >= b.total_ms {
-                    ShowWindow(hwnd, SW_HIDE);
-                    active = None;
-                    continue;
-                }
-
-                // Smooth ease-out float-up (3px) + opacity fade
-                let (alpha, y_offset) = if elapsed < fade_in {
-                    let t = elapsed as f32 / fade_in as f32;
-                    let ease = 1.0 - (1.0 - t).powi(3);
-                    ((ease * 246.0) as u8, ((1.0 - ease) * 3.0 * b.scale).round() as i32)
-                } else if elapsed > b.total_ms.saturating_sub(fade_out) {
-                    let rem = b.total_ms.saturating_sub(elapsed) as f32 / fade_out as f32;
-                    let ease = rem * rem;
-                    ((ease * 246.0) as u8, 0)
-                } else {
-                    (246u8, 0)
-                };
-
-                SetWindowPos(
-                    hwnd,
-                    HWND_TOPMOST,
-                    b.base_x,
-                    b.base_y + y_offset,
-                    b.canvas_w,
-                    b.canvas_h,
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                );
-                render_sonoma_bubble(hwnd, b, alpha);
-                thread::sleep(Duration::from_millis(16));
-            }
+        // True Win32 message loop: 0% idle CPU, always responsive to WM_SETTINGCHANGE & OS shutdown!
+        let mut msg: MSG = core::mem::zeroed();
+        while GetMessageW(&mut msg, core::ptr::null_mut(), 0, 0) > 0 {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
         }
+
+        OSD_STATE.with(|c| *c.borrow_mut() = None);
+        CoUninitialize();
     }
 }
 
-/// Renders a velvety-smooth macOS Sonoma-style bubble with soft drop shadow & crisp AA text.
-/// Zero jagged fringes: text is rendered onto solid pill background BEFORE premultiplying SDF alpha!
-unsafe fn render_sonoma_bubble(hwnd: HWND, b: &ActiveBubble, global_alpha: u8) {
-    let cw = b.canvas_w;
-    let ch = b.canvas_h;
-    let pad = b.pad;
+/// Renders the Sonoma-style bubble ONCE into a cached 32-bit premultiplied DIBSection.
+unsafe fn render_bubble_surface(
+    label: &str,
+    cw: i32,
+    ch: i32,
+    pad: i32,
+    scale: f32,
+    dark: bool,
+) -> Option<CachedSurface> {
     let pw = cw - pad * 2;
     let ph = ch - pad * 2;
 
     let mem_dc = CreateCompatibleDC(core::ptr::null_mut());
+    if mem_dc.is_null() {
+        return None;
+    }
+
     let bmi = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: core::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -273,27 +388,27 @@ unsafe fn render_sonoma_bubble(hwnd: HWND, b: &ActiveBubble, global_alpha: u8) {
     let mut bits: *mut core::ffi::c_void = core::ptr::null_mut();
     let hbm = CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &mut bits, core::ptr::null_mut(), 0);
     if hbm.is_null() || bits.is_null() {
+        if !hbm.is_null() {
+            DeleteObject(hbm);
+        }
         DeleteDC(mem_dc);
-        return;
+        return None;
     }
 
     let old_bm = SelectObject(mem_dc, hbm);
     let pixels = core::slice::from_raw_parts_mut(bits as *mut u32, (cw * ch) as usize);
 
-    // Authentic Sonoma Bubble palette (frosted dark graphite vs crisp pearl white)
-    let (bg_r, bg_g, bg_b) = if b.dark { (32u8, 32u8, 37u8) } else { (252u8, 252u8, 254u8) };
-    let (bd_r, bd_g, bd_b) = if b.dark { (74u8, 74u8, 84u8) } else { (210u8, 210u8, 220u8) };
-    let txt_color: u32 = if b.dark { 0x00F4_F4F7 } else { 0x0018_181B }; // BGR for GDI
+    let (bg_r, bg_g, bg_b) = if dark { (32u8, 32u8, 37u8) } else { (252u8, 252u8, 254u8) };
+    let (bd_r, bd_g, bd_b) = if dark { (74u8, 74u8, 84u8) } else { (210u8, 210u8, 220u8) };
+    let txt_color: u32 = if dark { 0x00F4_F4F7 } else { 0x0018_181B };
 
-    // Step 1: Pre-fill canvas with opaque background color so GDI anti-aliases glyphs cleanly!
     let bg_bgr = ((bg_r as u32) << 16) | ((bg_g as u32) << 8) | (bg_b as u32);
     for p in pixels.iter_mut() {
         *p = bg_bgr;
     }
 
-    // Step 2: Render crisp anti-aliased text centered inside the pill rect
     let font_name: Vec<u16> = "Segoe UI\0".encode_utf16().collect();
-    let font_h = -(9.5 * b.scale).round() as i32;
+    let font_h = -(9.5 * scale).round() as i32;
     let hfont = CreateFontW(
         font_h,
         0,
@@ -313,7 +428,7 @@ unsafe fn render_sonoma_bubble(hwnd: HWND, b: &ActiveBubble, global_alpha: u8) {
     let old_font = SelectObject(mem_dc, hfont);
     SetBkMode(mem_dc, TRANSPARENT as i32);
     SetTextColor(mem_dc, txt_color);
-    let wide: Vec<u16> = b.label.encode_utf16().collect();
+    let wide: Vec<u16> = label.encode_utf16().collect();
     let mut rc = RECT {
         left: pad,
         top: pad - 1,
@@ -327,8 +442,11 @@ unsafe fn render_sonoma_bubble(hwnd: HWND, b: &ActiveBubble, global_alpha: u8) {
         &mut rc,
         DT_CENTER | DT_VCENTER | DT_SINGLELINE,
     );
+    SelectObject(mem_dc, old_font);
+    if !hfont.is_null() {
+        DeleteObject(hfont);
+    }
 
-    // Step 3: Apply smooth rounded-pill SDF + 1px rim + soft drop shadow + true premultiplication!
     let cx = cw as f32 * 0.5;
     let cy = ch as f32 * 0.5;
     let radius = ph as f32 * 0.5;
@@ -347,10 +465,9 @@ unsafe fn render_sonoma_bubble(hwnd: HWND, b: &ActiveBubble, global_alpha: u8) {
 
             let idx = (y * cw + x) as usize;
             if dist <= 0.5 {
-                // Inside pill (with sub-pixel AA edge)
                 let cov = (0.5 - dist).clamp(0.0, 1.0);
                 let a = (cov * 244.0) as u32;
-                let (r, g, bl) = if dist > -(1.0 * b.scale) {
+                let (r, g, bl) = if dist > -(1.0 * scale) {
                     (bd_r as u32, bd_g as u32, bd_b as u32)
                 } else {
                     let raw = pixels[idx];
@@ -361,16 +478,15 @@ unsafe fn render_sonoma_bubble(hwnd: HWND, b: &ActiveBubble, global_alpha: u8) {
                 let pb = (bl * a) / 255;
                 pixels[idx] = (a << 24) | (pr << 16) | (pg << 8) | pb;
             } else {
-                // Soft drop shadow (slightly shifted down by 1px for natural elevation)
-                let sfy = (y as f32 + 0.5 - (cy + 1.0 * b.scale)).abs() - inner_h;
+                let sfy = (y as f32 + 0.5 - (cy + 1.0 * scale)).abs() - inner_h;
                 let sdist = (px.max(0.0).powi(2) + sfy.max(0.0).powi(2)).sqrt()
                     + px.max(sfy).min(0.0)
                     - radius;
                 if sdist > 0.0 && sdist < shadow_spread {
                     let t = 1.0 - (sdist / shadow_spread);
-                    let max_sa = if b.dark { 78.0 } else { 44.0 };
+                    let max_sa = if dark { 78.0 } else { 44.0 };
                     let sa = (t * t * max_sa) as u32;
-                    pixels[idx] = sa << 24; // premultiplied black shadow (RGB=0, A=sa)
+                    pixels[idx] = sa << 24;
                 } else {
                     pixels[idx] = 0;
                 }
@@ -378,32 +494,11 @@ unsafe fn render_sonoma_bubble(hwnd: HWND, b: &ActiveBubble, global_alpha: u8) {
         }
     }
 
-    let size = SIZE { cx: cw, cy: ch };
-    let pt_src = POINT { x: 0, y: 0 };
-    let blend = BLENDFUNCTION {
-        BlendOp: AC_SRC_OVER as u8,
-        BlendFlags: 0,
-        SourceConstantAlpha: global_alpha,
-        AlphaFormat: AC_SRC_ALPHA as u8,
-    };
-
-    UpdateLayeredWindow(
-        hwnd,
-        core::ptr::null_mut(),
-        core::ptr::null(),
-        &size,
+    Some(CachedSurface {
         mem_dc,
-        &pt_src,
-        0,
-        &blend,
-        ULW_ALPHA,
-    );
-
-    SelectObject(mem_dc, old_font);
-    if !hfont.is_null() {
-        DeleteObject(hfont);
-    }
-    SelectObject(mem_dc, old_bm);
-    DeleteObject(hbm);
-    DeleteDC(mem_dc);
+        hbm,
+        old_bm,
+        cw,
+        ch,
+    })
 }

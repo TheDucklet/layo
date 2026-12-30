@@ -94,6 +94,12 @@ LANG_META: dict[str, tuple[int, bool]] = {
     "ko": (1, False),
 }
 
+# Known DVD-OCR artifacts / non-word fragments in OpenSubtitles 50k corpora that should
+# never block real short words in other layouts (e.g. OCR `lf` from `If` blocking RU `да`!)
+CORPUS_NOISE_EXCLUDE: dict[str, set[str]] = {
+    "en": {"lf", "ln", "ls", "lt", "lm", "ll", "ve", "le", "ii", "iii", "iv", "vi"},
+}
+
 # Modern everyday chat slang & dev shorthand (supplements formal subtitle corpora, < 1 KB impact)
 CHAT_SLANG: dict[str, str] = {
     "ru": (
@@ -104,7 +110,8 @@ CHAT_SLANG: dict[str, str] = {
         "баг баги фича фикс релиз коммит пуш гит гитхаб деплой сервак комп ноут проц видюха "
         "оперативка клава мышка моник микро чат нейросетка нейронка скрин скрины видос видосы "
         "фотка фотки созвон дедлайн таска таски апдейт патч лаг лаги лагает пинг фпс живешь "
-        "живёшь делаешь пишешь знаешь можешь хочешь видишь слышишь думаешь работаешь играешь"
+        "живёшь делаешь пишешь знаешь можешь хочешь видишь слышишь думаешь работаешь играешь "
+        "лоб дуб куб зуб ёж уж аж об да ну даю муж меню клуб"
     ),
     "uk": (
         "шо щас спс пж хз крч мб норм прив го ізі імба крінж рофл кек лол чел бро тіпа жиза "
@@ -194,13 +201,14 @@ def fetch_corpora(cache_dir: Path) -> None:
 
 
 def load_corpus_file(lang: str, path: Path) -> list[tuple[str, int]]:
+    excluded = CORPUS_NOISE_EXCLUDE.get(lang, set())
     entries: list[tuple[str, int]] = []
     with path.open("r", encoding="utf-8", errors="ignore") as f:
         for line in f:
             parts = line.strip().split()
             if len(parts) == 2 and parts[1].isdigit():
                 w = parts[0].lower()
-                if is_valid_script_word(lang, w):
+                if w not in excluded and is_valid_script_word(lang, w):
                     entries.append((w, int(parts[1])))
     return entries
 
@@ -352,7 +360,10 @@ def main() -> None:
         # Balanced size/accuracy caps: vocab lives in read-only .rdata (0 bytes Private RAM!),
         # giving broad everyday typo coverage (15k RU, 10k EN, 4k UK/DE/FR/ES/PT/IT)
         max_tris = 3500 if ext.exists() else 1800
-        max_shorts = 3500 if ext.exists() else 1200
+        if lang in ("ru", "en"):
+            max_shorts = 5000 if ext.exists() else 1200
+        else:
+            max_shorts = 3500 if ext.exists() else 1200
         if lang == "ru":
             max_vocab = 15000 if ext.exists() else 1000
         elif lang == "en":

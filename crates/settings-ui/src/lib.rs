@@ -35,7 +35,7 @@ pub fn run_settings_window<F>(
     on_saved: F,
 ) -> Result<(), String>
 where
-    F: Fn() + Send + 'static,
+    F: Fn(bool) + Send + 'static,
 {
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
@@ -77,8 +77,10 @@ where
                 let script = format!("window.__onTestResult({});", json_escape(&result));
                 let _ = proxy.send_event(UserEvent::EvalScript(script));
             } else if let Some(payload) = body.strip_prefix("SAVE:") {
-                if let Some((new_cfg, ignores)) = parse_save_payload(payload) {
+                let base_cfg = cfg_for_ipc.lock().map(|g| g.clone()).unwrap_or_default();
+                if let Some((new_cfg, ignores)) = parse_save_payload(base_cfg, payload) {
                     let theme_str = new_cfg.theme.clone();
+                    let autostart = new_cfg.start_with_os;
                     if let Ok(mut guard) = cfg_for_ipc.lock() {
                         *guard = new_cfg.clone();
                     }
@@ -93,17 +95,18 @@ where
                     }
                     let _ = std::fs::write(&ign_path, rs.save_ignore_text());
                     let _ = proxy.send_event(UserEvent::ApplyTheme(theme_str));
-                    on_saved();
+                    on_saved(autostart);
                 }
             } else if body == "RESET" {
                 let def = Config::default();
                 let theme_str = def.theme.clone();
+                let autostart = def.start_with_os;
                 if let Ok(mut guard) = cfg_for_ipc.lock() {
                     *guard = def.clone();
                 }
                 let _ = def.save_to_path(&Config::config_path());
                 let _ = proxy.send_event(UserEvent::ApplyTheme(theme_str));
-                on_saved();
+                on_saved(autostart);
             }
         });
 
@@ -200,16 +203,35 @@ fn run_test_phrase(phrase: &str, table: &LayoutTable, mut cfg: Config) -> String
     cfg.mode = SwitchMode::AutoFix;
 
     let models = registry_all();
+    // Pick the best matching source layout, breaking ties (e.g. Russian words on [EN, RU, UK])
+    // by the language model's score rather than picking the last layout in OS order!
     let Some(src) = table
         .layouts
         .iter()
-        .max_by_key(|l| l.text_to_keys(phrase).iter().flatten().count())
+        .max_by(|a, b| {
+            let ca = a.text_to_keys(phrase).iter().flatten().count();
+            let cb = b.text_to_keys(phrase).iter().flatten().count();
+            ca.cmp(&cb).then_with(|| {
+                let sa: f32 = models
+                    .get(&a.lang_code)
+                    .map(|m| phrase.split_whitespace().map(|w| m.score_word(w)).sum())
+                    .unwrap_or(-100.0);
+                let sb: f32 = models
+                    .get(&b.lang_code)
+                    .map(|m| phrase.split_whitespace().map(|w| m.score_word(w)).sum())
+                    .unwrap_or(-100.0);
+                sa.partial_cmp(&sb).unwrap_or(std::cmp::Ordering::Equal)
+            })
+        })
         .cloned()
     else {
         return "No OS keyboard layouts detected.".into();
     };
 
     let mut engine = Engine::new(cfg, table.clone(), models);
+    if let Ok(ign) = std::fs::read_to_string(Config::ignore_path()) {
+        engine.rules.load_ignore_text(&ign);
+    }
     let mut cur_layout = src.id;
     let mut output = String::new();
     let mut events_log: Vec<String> = Vec::new();
@@ -284,6 +306,13 @@ fn run_test_phrase(phrase: &str, table: &LayoutTable, mut cfg: Config) -> String
     }
 }
 
+fn pop_utf16_units(s: &mut String, mut units: usize) {
+    while units > 0 {
+        let Some(ch) = s.pop() else { break };
+        units = units.saturating_sub(ch.len_utf16());
+    }
+}
+
 fn apply_test_action(
     output: &mut String,
     cur_layout: &mut u64,
@@ -306,9 +335,7 @@ fn apply_test_action(
             to_badge,
             ..
         } => {
-            for _ in 0..backspace_count {
-                output.pop();
-            }
+            pop_utf16_units(output, backspace_count);
             output.push_str(&replacement);
             if let Some(d) = delimiter {
                 output.push(d);
@@ -326,9 +353,7 @@ fn apply_test_action(
             delimiter,
             ..
         } => {
-            for _ in 0..backspace_count {
-                output.pop();
-            }
+            pop_utf16_units(output, backspace_count);
             output.push_str(&replacement);
             if let Some(d) = delimiter {
                 output.push(d);
@@ -336,11 +361,16 @@ fn apply_test_action(
             log.push("CapsLock→Aa".into());
         }
         EngineAction::ImeReplay {
+            target_layout,
+            backspace_count,
             to_badge,
             latin_keys,
             from_badge,
             ..
         } => {
+            pop_utf16_units(output, backspace_count);
+            output.push_str(&latin_keys);
+            *cur_layout = target_layout;
             log.push(format!("IME {}→{}: {}", from_badge, to_badge, latin_keys));
         }
         _ => {}
@@ -357,6 +387,9 @@ fn json_escape(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
+            '\u{2028}' => out.push_str("\\u2028"),
+            '\u{2029}' => out.push_str("\\u2029"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
             c => out.push(c),
         }
     }
@@ -453,8 +486,8 @@ fn webview_data_dir() -> PathBuf {
     Config::config_dir().join("webview")
 }
 
-fn parse_save_payload(json: &str) -> Option<(Config, Vec<String>)> {
-    let mut cfg = Config::default();
+fn parse_save_payload(base_cfg: Config, json: &str) -> Option<(Config, Vec<String>)> {
+    let mut cfg = base_cfg;
 
     if let Some(b) = extract_bool(json, "\"enabled\"") { cfg.enabled = b; }
     if let Some(s) = extract_str(json, "\"mode\"") { cfg.mode = SwitchMode::from_str(&s); }
@@ -560,12 +593,32 @@ fn extract_str(json: &str, key: &str) -> Option<String> {
 
 fn extract_bracket_slice<'a>(json: &'a str, key: &str) -> Option<&'a str> {
     let v = extract_after(json, key)?;
-    if !v.starts_with('[') { return None; }
+    if !v.starts_with('[') {
+        return None;
+    }
     let mut depth = 0i32;
+    let mut in_str = false;
+    let mut escaped = false;
     for (i, ch) in v.char_indices() {
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_str = false;
+            }
+            continue;
+        }
         match ch {
+            '"' => in_str = true,
             '[' => depth += 1,
-            ']' => { depth -= 1; if depth == 0 { return Some(&v[1..i]); } }
+            ']' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(&v[1..i]);
+                }
+            }
             _ => {}
         }
     }

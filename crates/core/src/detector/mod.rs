@@ -94,20 +94,36 @@ pub fn detect_wrong_layout(
     }
 
     // Fast pre-filter on URLs, code identifiers, numbers, short acronyms (never bypassed!)
-    let (cur_stripped, cur_suffix) = filter::strip_trailing_punctuation(&cur_raw);
     if filter::should_ignore_token(&cur_raw) {
         return DetectionResult::KeepCurrent;
     }
-    if cur_stripped.chars().count() < 2 && !filter::has_embedded_layout_punctuation(&cur_raw) {
+
+    // Protect valid English/French/Ukrainian contractions (`don't`, `it's`, `I'm`, `c'est`, `l'homme`, `ім'я`)!
+    let (lead_q, unquoted, trail_q) = filter::strip_surrounding_quotes(&cur_raw);
+    if filter::is_valid_apostrophe_contraction(unquoted) {
         return DetectionResult::KeepCurrent;
     }
 
+    // Protect quoted valid words (`"hello"`, `'hello'`, `"привет"`) immediately!
+    if !lead_q.is_empty() || !trail_q.is_empty() {
+        let (unq_body, _) = filter::strip_trailing_punctuation(unquoted);
+        if unq_body.chars().count() >= 2 {
+            let unq_eval = eval_candidate(unq_body, cur_map, models);
+            if unq_eval.is_short_word_hit || (unq_eval.unseen_trigrams == 0 && unq_eval.score > 10.0) {
+                return DetectionResult::KeepCurrent;
+            }
+        }
+    }
+
+    let (cur_stripped, cur_suffix) = filter::strip_trailing_punctuation(&cur_raw);
     let cur_has_embedded_punct = filter::has_embedded_layout_punctuation(&cur_raw);
     let cur_eval = eval_in_layout(&cur_raw, cur_stripped, cur_map, models, cur_has_embedded_punct);
 
     // If the current word is already a confirmed short word in the current language (e.g. `тут`, `как`, `the`, `not`)
-    // and has no embedded layout punctuation, NEVER switch it away!
-    if cur_eval.is_short_word_hit && !cur_has_embedded_punct {
+    // and has no embedded layout punctuation, NEVER switch it away — UNLESS a trailing punctuation mark
+    // (like `ve;` -> `муж`, `lf.` -> `даю`, `le,` -> `дуб`) maps to a real letter in another layout!
+    let cur_has_trailing_punct_key = !cur_suffix.is_empty();
+    if cur_eval.is_short_word_hit && !cur_has_embedded_punct && !cur_has_trailing_punct_key {
         return DetectionResult::KeepCurrent;
     }
 
@@ -162,65 +178,123 @@ pub fn detect_wrong_layout(
             alt_raw_uncomposed
         };
 
-        let alt_full_all_alpha = !alt_raw.is_empty()
+        // Dual evaluation when trailing punctuation is present (e.g. `.` `,` `;` `:` `...`):
+        // Compare Option A (full key sequence as a word: `vty.`->`меню`, `rke,`->`клуб`, `j,`->`об`, `e;`->`уж`)
+        // against Option B (strip trailing punct and keep it: `ghbdtn.`->`привет.`, `cjukfcty.`->`согласен.`, `ghbdtn...`->`привет...`)!
+        let full_eval = eval_candidate(&alt_raw, alt_map, models);
+        let full_is_alpha = !alt_raw.is_empty()
             && alt_raw
                 .chars()
                 .all(|c| c.is_alphabetic() || c == '-' || c == '\'');
 
-        let (candidate_word, trailing_suffix) = if alt_full_all_alpha {
-            (alt_raw.clone(), String::new())
-        } else if !cur_suffix.is_empty() && keys.len() > cur_suffix.chars().count() {
-            let prefix_len = keys.len() - cur_suffix.chars().count();
-            let prefix_raw = alt_map.map_sequence(&keys[..prefix_len]);
-            let prefix_composed = if alt_map.script == ScriptFamily::Hangul {
-                hangul::compose_jamo(&prefix_raw)
+        let (candidate_word, trailing_suffix, alt_eval, used_full_with_trailing_punct) =
+            if !cur_suffix.is_empty() && keys.len() > cur_suffix.chars().count() {
+                let suffix_chars = cur_suffix.chars().count();
+                let prefix_len = keys.len() - suffix_chars;
+                let prefix_raw = alt_map.map_sequence(&keys[..prefix_len]);
+                let prefix_composed = if alt_map.script == ScriptFamily::Hangul {
+                    hangul::compose_jamo(&prefix_raw)
+                } else {
+                    prefix_raw
+                };
+                let stripped_eval = eval_candidate(&prefix_composed, alt_map, models);
+
+                // Prefer Option A (full word like `понимаю`, `помощью`, `большую`, `ночью`, `чтоб`, `меню`, `клуб`, `об`, `уж`)
+                // vs Option B (`привет.`, `согласен.`, `привет...`) using exact dictionary membership first!
+                let alt_model = models.get(&alt_map.lang_code);
+                let full_in_dict = full_is_alpha
+                    && (full_eval.is_short_word_hit
+                        || alt_model
+                            .map(|m| m.has_vocab_word(&alt_raw.to_lowercase()))
+                            .unwrap_or(false));
+                let stripped_in_dict = prefix_composed.chars().count() >= 2
+                    && (stripped_eval.is_short_word_hit
+                        || alt_model
+                            .map(|m| m.has_vocab_word(&prefix_composed.to_lowercase()))
+                            .unwrap_or(false));
+
+                let full_is_clean = full_is_alpha
+                    && (full_in_dict
+                        || (!stripped_in_dict
+                            && full_eval.unseen_trigrams == 0
+                            && full_eval.score >= 12.0));
+                let stripped_is_valid_len = prefix_composed.chars().count() >= 2;
+                let prefer_full = full_is_clean || !stripped_is_valid_len;
+
+                if prefer_full {
+                    (alt_raw.clone(), String::new(), full_eval, true)
+                } else if stripped_is_valid_len {
+                    (prefix_composed, cur_suffix.to_string(), stripped_eval, false)
+                } else {
+                    (alt_raw.clone(), String::new(), full_eval, full_is_alpha)
+                }
             } else {
-                prefix_raw
+                (alt_raw.clone(), String::new(), full_eval, false)
             };
-            (prefix_composed, cur_suffix.to_string())
-        } else {
-            (alt_raw.clone(), String::new())
-        };
 
         let cand_len = candidate_word.chars().count();
         if cand_len < 2 {
             continue;
         }
 
-        let alt_eval = eval_candidate(&candidate_word, alt_map, models);
+        // If current word was a valid short word + trailing punct (like `hello.` or `cat,`),
+        // ONLY allow switching if Option A turned the trailing punct into a confirmed short word
+        // AND the current word with punct wasn't ordinary prose (e.g. `hello.` must stay `hello.`!)
+        if cur_eval.is_short_word_hit && !cur_has_embedded_punct {
+            if !used_full_with_trailing_punct || !alt_eval.is_short_word_hit {
+                continue;
+            }
+            // Extra safety: if current word is a common >= 3 char word (`cat,`, `dog.`), never switch!
+            if cur_stripped.chars().count() >= 3 {
+                continue;
+            }
+        }
 
         // STRICT SHORT-WORD GATE (prevents false positives like `тут -> nen`!):
         // For short alphabetic words (2..=3 chars) without embedded layout punctuation:
         // NEVER switch unless the target candidate is an EXACT known short word in `L_alt`!
         if cand_len <= 3
             && !cur_has_embedded_punct
+            && !used_full_with_trailing_punct
             && alt_map.script != ScriptFamily::Hangul
             && !alt_eval.is_short_word_hit
         {
             continue;
         }
 
-        // Reject short/medium target candidates containing unseen/impossible trigrams
-        // (unless current text had embedded punctuation like `k.,k.` / `f[r`)
-        if !cur_has_embedded_punct
-            && alt_map.script != ScriptFamily::Hangul
-            && cand_len <= 6
-            && !alt_eval.is_short_word_hit
-            && alt_eval.unseen_trigrams > 0
-        {
+        // Reject target gibberish with unseen trigrams!
+        // Crucial anti-false-positive guard: NEVER let embedded-punctuation boosts turn unseen-trigram
+        // gibberish (like `don't` -> `вщтэе` or `"hello"` -> `ЭруддщЭ`) into a switch,
+        // while still allowing genuine rare-trigram umlaut/RTL words (`cur_has_embedded_punct` + score >= 4.0)!
+        let cand_is_fluent = alt_eval.is_short_word_hit
+            || alt_eval.unseen_trigrams == 0
+            || (cur_has_embedded_punct
+                && alt_eval.score >= 4.0
+                && alt_eval.unseen_trigrams <= 1
+                && alt_eval.total_trigrams >= 3)
+            || (alt_eval.total_trigrams >= 6
+                && alt_eval.unseen_trigrams * 4 <= alt_eval.total_trigrams
+                && alt_eval.score >= 8.0);
+        if alt_map.script != ScriptFamily::Hangul && !cand_is_fluent {
             continue;
         }
 
         let mut alt_score = alt_eval.score;
 
-        // Huge signal: current text had ASCII punctuation glued inside letters, while alt layout
-        // maps EVERY character cleanly to real alphabet letters (or hyphenated letters)!
-        if cur_has_embedded_punct
+        // Strong signal: current text had ASCII punctuation glued inside letters, AND target candidate
+        // is a REAL fluent word in `L_alt` (guaranteed by `cand_is_fluent` above!).
+        if (cur_has_embedded_punct || used_full_with_trailing_punct)
             && candidate_word
                 .chars()
                 .all(|c| c.is_alphabetic() || c == '-')
         {
-            alt_score += 36.0;
+            alt_score += if cur_has_embedded_punct { 32.0 } else { 14.0 };
+        }
+
+        // Fluent-target boost for longer words (5+ chars) when current layout has >= 2 impossible trigrams
+        // while target layout has 0 unseen trigrams (fixes `htitybt`->`решение`, `ctreyle`->`секунду`, etc.)
+        if cur_eval.unseen_trigrams >= 2 && alt_eval.unseen_trigrams == 0 && cand_len >= 5 {
+            alt_score += 7.0;
         }
 
         // Adaptive threshold: stricter for same-script pairs (e.g. EN <-> DE/FR)
@@ -268,8 +342,8 @@ fn eval_in_layout(
     if has_embedded_punct {
         return WordScore {
             score: -18.0,
-            unseen_trigrams: 1,
-            total_trigrams: 1,
+            unseen_trigrams: 2,
+            total_trigrams: 2,
             is_short_word_hit: false,
             char_len: raw.chars().count(),
         };

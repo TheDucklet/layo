@@ -31,12 +31,16 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
-use windows_sys::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::HiDpi::{
+    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyState, VK_BACK, VK_CAPITAL, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END,
-    VK_ESCAPE, VK_HOME, VK_LEFT, VK_LWIN, VK_MENU, VK_NEXT, VK_PAUSE, VK_PRIOR, VK_RETURN,
-    VK_RIGHT, VK_RMENU, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+    VK_ESCAPE, VK_HOME, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_NEXT,
+    VK_NUMLOCK, VK_PAUSE, VK_PRIOR, VK_RCONTROL, VK_RETURN, VK_RIGHT, VK_RMENU, VK_RSHIFT,
+    VK_RWIN, VK_SCROLL, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageW, SetWindowsHookExW,
@@ -116,6 +120,29 @@ struct HookState {
     reload_event: HANDLE,
     tray: Option<TrayIcon>,
     ctx_cache: CachedContext,
+    last_unknown_hkl: u64,
+    last_layout_refresh_ms: u64,
+}
+
+impl Drop for HookState {
+    fn drop(&mut self) {
+        if !self.reload_event.is_null() {
+            unsafe {
+                CloseHandle(self.reload_event);
+            }
+        }
+    }
+}
+
+fn sync_config_from_disk(st: &mut HookState) {
+    let new_cfg = Config::load_from_path(&Config::config_path());
+    if let Some(ref t) = st.tray {
+        t.set_paused(!new_cfg.enabled);
+    }
+    st.engine.reload_config(new_cfg);
+    if let Ok(ign) = std::fs::read_to_string(Config::ignore_path()) {
+        st.engine.rules.load_ignore_text(&ign);
+    }
 }
 
 thread_local! {
@@ -166,6 +193,12 @@ fn matches_hotkey(spec: &str, vk: u16, ctrl: bool, alt: bool, shift: bool) -> bo
 
 /// Start the Windows native Layo daemon (single-instance, tray icon, hooks, Sonoma bubble OSD).
 pub fn run_daemon(headless: bool) -> Result<(), String> {
+    // Enable Per-Monitor V2 DPI awareness BEFORE any window/caret/tray/monitor calls so coordinates
+    // and tray icons are razor-sharp and never mispositioned on 125% / 150% / 200% displays!
+    unsafe {
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+
     let Some(_guard) = SingleInstanceGuard::try_acquire() else {
         if !headless {
             spawn_settings_window(0);
@@ -301,8 +334,7 @@ pub fn run_daemon(headless: bool) -> Result<(), String> {
                     if let Some(st) = cell.borrow_mut().as_mut() {
                         // Sync any recent Settings UI changes first so tray clicks NEVER overwrite fresh config!
                         if poll_reload_event(st.reload_event) {
-                            let new_cfg = Config::load_from_path(&Config::config_path());
-                            st.engine.reload_config(new_cfg);
+                            sync_config_from_disk(st);
                         }
                         let mut changed = true;
                         match cmd {
@@ -361,6 +393,8 @@ pub fn run_daemon(headless: bool) -> Result<(), String> {
             reload_event,
             tray,
             ctx_cache: CachedContext::default(),
+            last_unknown_hkl: 0,
+            last_layout_refresh_ms: 0,
         });
     });
 
@@ -391,11 +425,17 @@ pub fn run_daemon(headless: bool) -> Result<(), String> {
         }
     }
 
+    // Explicitly drop HookState (removes tray icon cleanly + closes reload_event handle!)
+    STATE.with(|cell| {
+        *cell.borrow_mut() = None;
+    });
+
     Ok(())
 }
 
-unsafe fn cached_context(cache: &mut CachedContext, ts: u64) -> (String, bool, bool) {
+unsafe fn cached_context(cache: &mut CachedContext, ts: u64) -> (String, bool, bool, bool) {
     let hwnd = GetForegroundWindow();
+    let window_changed = !cache.hwnd.is_null() && hwnd != cache.hwnd;
     if hwnd != cache.hwnd || ts.saturating_sub(cache.checked_at_ms) > 350 {
         cache.hwnd = hwnd;
         cache.checked_at_ms = ts;
@@ -408,6 +448,7 @@ unsafe fn cached_context(cache: &mut CachedContext, ts: u64) -> (String, bool, b
         cache.process_name.clone(),
         cache.is_password,
         cache.is_fullscreen_game,
+        window_changed,
     )
 }
 
@@ -417,6 +458,7 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
         if msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN {
             STATE.with(|cell| {
                 if let Some(st) = cell.borrow_mut().as_mut() {
+                    st.ctx_cache.checked_at_ms = 0;
                     st.engine.process_event(InputEvent::MouseClicked);
                 }
             });
@@ -438,6 +480,29 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
 
     let vk = kb.vkCode as u16;
     let sc = kb.scanCode as u16;
+    let is_extended = (kb.flags & 0x01) != 0;
+
+    // Never process bare modifier/lock key presses (`LShift` sc=0x2A, `LCtrl` sc=0x1D live inside 0x02..=0x35!):
+    // letting them enter `Engine::KeyDown` pushes phantom keys into the buffer and inflates `backspace_count`!
+    if matches!(
+        vk,
+        VK_SHIFT
+            | VK_LSHIFT
+            | VK_RSHIFT
+            | VK_CONTROL
+            | VK_LCONTROL
+            | VK_RCONTROL
+            | VK_MENU
+            | VK_LMENU
+            | VK_RMENU
+            | VK_LWIN
+            | VK_RWIN
+            | VK_CAPITAL
+            | VK_NUMLOCK
+            | VK_SCROLL
+    ) {
+        return CallNextHookEx(core::ptr::null_mut(), code, wparam, lparam);
+    }
 
     let ctrl_down = (GetAsyncKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0;
     let alt_down = (GetAsyncKeyState(VK_MENU as i32) as u16 & 0x8000) != 0;
@@ -459,15 +524,7 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
         };
 
         if poll_reload_event(st.reload_event) {
-            let new_cfg = Config::load_from_path(&Config::config_path());
-            let _ = set_autostart(new_cfg.start_with_os);
-            if let Some(ref t) = st.tray {
-                t.set_paused(!new_cfg.enabled);
-            }
-            st.engine.reload_config(new_cfg);
-            if let Ok(ign) = std::fs::read_to_string(Config::ignore_path()) {
-                st.engine.rules.load_ignore_text(&ign);
-            }
+            sync_config_from_disk(st);
         }
 
         let ts = now_ms();
@@ -478,6 +535,7 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
             if let Some(ref t) = st.tray {
                 t.set_paused(!st.engine.config.enabled);
             }
+            let _ = st.engine.config.save_to_path(&Config::config_path());
             suppress_key = true;
             return;
         }
@@ -530,9 +588,17 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
         }
 
         let cur_layout = foreground_layout();
+        if cur_layout == 0 {
+            return;
+        }
 
         // Dynamic OS layout hot-reload when user adds a new language in Windows Settings
-        if st.engine.layouts.by_id(cur_layout).is_none() {
+        // Rate-limited & deduplicated so an unlisted HKL never triggers a per-keystroke reload storm!
+        if st.engine.layouts.by_id(cur_layout).is_none()
+            && (cur_layout != st.last_unknown_hkl || ts.saturating_sub(st.last_layout_refresh_ms) > 3000)
+        {
+            st.last_unknown_hkl = cur_layout;
+            st.last_layout_refresh_ms = ts;
             let fresh_layouts = query_installed_layouts();
             let codes: Vec<&str> = fresh_layouts
                 .layouts
@@ -546,10 +612,15 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
         }
 
         let action = if is_convert_key {
-            st.engine.process_event(InputEvent::ManualConvertPressed {
-                current_layout: cur_layout,
-                timestamp_ms: ts,
-            })
+            let (_, is_pw, _, _) = cached_context(&mut st.ctx_cache, ts);
+            if !st.engine.config.enabled || (st.engine.config.pause_in_passwords && is_pw) {
+                EngineAction::None
+            } else {
+                st.engine.process_event(InputEvent::ManualConvertPressed {
+                    current_layout: cur_layout,
+                    timestamp_ms: ts,
+                })
+            }
         } else if vk == VK_BACK {
             st.engine.process_event(InputEvent::Backspace)
         } else if matches!(
@@ -565,7 +636,15 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
                 VK_TAB => '\t',
                 _ => ' ',
             };
-            let (proc_name, is_pw, is_game) = cached_context(&mut st.ctx_cache, ts);
+            let (proc_name, is_pw, is_game, win_changed) = cached_context(&mut st.ctx_cache, ts);
+            if win_changed {
+                st.engine.process_event(InputEvent::ResetContext);
+            }
+            // Invalidate password cache on Tab/Enter so tabbing from username -> password field
+            // immediately re-checks `ES_PASSWORD` on the very first keystroke!
+            if vk == VK_TAB || vk == VK_RETURN {
+                st.ctx_cache.checked_at_ms = 0;
+            }
             st.engine.process_event(InputEvent::Delimiter {
                 ch: delim,
                 current_layout: cur_layout,
@@ -574,8 +653,11 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
                 is_fullscreen_game: is_game,
                 timestamp_ms: ts,
             })
-        } else if (0x02..=0x35).contains(&sc) || sc == 0x56 {
-            let (proc_name, is_pw, is_game) = cached_context(&mut st.ctx_cache, ts);
+        } else if !is_extended && (((0x02..=0x35).contains(&sc) && sc != 0x1D && sc != 0x2A) || sc == 0x56) {
+            let (proc_name, is_pw, is_game, win_changed) = cached_context(&mut st.ctx_cache, ts);
+            if win_changed {
+                st.engine.process_event(InputEvent::ResetContext);
+            }
             st.engine.process_event(InputEvent::KeyDown {
                 key: KeyStroke {
                     scancode: sc,

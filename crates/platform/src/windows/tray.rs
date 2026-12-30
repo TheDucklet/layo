@@ -26,11 +26,11 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
-    DestroyIcon, DestroyMenu, GetCursorPos, GetSystemMetrics, LoadImageW, PostQuitMessage,
-    RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, TrackPopupMenu, HICON, ICONINFO,
-    IMAGE_ICON, LR_DEFAULTCOLOR, MF_CHECKED, MF_SEPARATOR, MF_STRING, SM_CXSMICON, SM_CYSMICON,
-    TPM_BOTTOMALIGN, TPM_LEFTALIGN, WM_APP, WM_COMMAND, WM_LBUTTONDBLCLK, WM_LBUTTONUP,
-    WM_RBUTTONUP, WNDCLASSW,
+    DestroyIcon, DestroyMenu, DestroyWindow, GetCursorPos, GetSystemMetrics, LoadImageW,
+    PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetForegroundWindow,
+    TrackPopupMenu, HICON, ICONINFO, IMAGE_ICON, LR_DEFAULTCOLOR, MF_CHECKED, MF_SEPARATOR,
+    MF_STRING, SM_CXSMICON, SM_CYSMICON, TPM_BOTTOMALIGN, TPM_LEFTALIGN, WM_APP, WM_COMMAND,
+    WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
 };
 
 pub const WM_TRAY_ICON: u32 = WM_APP + 1;
@@ -131,10 +131,18 @@ impl TrayIcon {
             add_tray_icon(hwnd, icon_active, "Layo");
 
             let hwnd_copy = hwnd;
-            let icon_copy = icon_active;
+            let active_copy = icon_active;
+            let paused_copy = icon_paused;
             TRAY_READD_FN.with(|r| {
                 *r.borrow_mut() = Some(Box::new(move || {
-                    add_tray_icon(hwnd_copy, icon_copy, "Layo");
+                    let enabled = TRAY_STATE_FN
+                        .with(|s| s.borrow().as_ref().map(|f| f().enabled))
+                        .unwrap_or(true);
+                    if enabled {
+                        add_tray_icon(hwnd_copy, active_copy, "Layo");
+                    } else {
+                        add_tray_icon(hwnd_copy, paused_copy, "Layo (Paused)");
+                    }
                 }));
             });
 
@@ -192,6 +200,9 @@ impl Drop for TrayIcon {
             }
             if !self.icon_paused.is_null() {
                 DestroyIcon(self.icon_paused);
+            }
+            if !self.hwnd.is_null() {
+                DestroyWindow(self.hwnd);
             }
         }
     }
@@ -418,6 +429,7 @@ unsafe fn show_context_menu(hwnd: HWND) {
     GetCursorPos(&mut pt);
     SetForegroundWindow(hwnd);
     TrackPopupMenu(menu, TPM_LEFTALIGN | TPM_BOTTOMALIGN, pt.x, pt.y, 0, hwnd, core::ptr::null());
+    PostMessageW(hwnd, WM_NULL, 0, 0);
     DestroyMenu(menu);
 }
 

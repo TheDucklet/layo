@@ -1,18 +1,20 @@
 //! Atomic text replacement, layout switching, CJK IME replay, and clipboard-safe selection conversion.
-//! Safely releases physically held `Ctrl`/`Alt` before `VK_BACK` (prevents `Ctrl+Backspace` word wipe on Undo!).
+//! Safely releases physically held `Ctrl`/`Alt`/`Shift` before `VK_BACK` or `Ctrl+C`,
+//! never pastes stale clipboard secrets when nothing is selected, and maps ASCII VKs layout-independently.
 
 use layo_core::keymap::{LayoutId, LayoutTable};
 use std::thread;
 use std::time::Duration;
+use windows_sys::Win32::Foundation::GlobalFree;
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber, OpenClipboard,
     SetClipboardData,
 };
 use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, SendInput, VkKeyScanW, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
-    KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VK_BACK, VK_CAPITAL, VK_CONTROL, VK_LCONTROL, VK_LMENU,
-    VK_MENU, VK_RCONTROL, VK_RMENU,
+    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
+    KEYEVENTF_UNICODE, VK_BACK, VK_CAPITAL, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_MENU,
+    VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_SHIFT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId, PostMessageW, GUITHREADINFO,
@@ -44,20 +46,31 @@ pub fn switch_layout(target: LayoutId) {
     }
 }
 
-/// Atomically send `backspace_count` Backspaces followed by `text` (and optional `delimiter`) via Unicode `SendInput`.
-/// Releases physically held `Ctrl`/`Alt` first so `Ctrl+Z` Undo never turns `VK_BACK` into `Ctrl+Backspace`,
-/// and splits Backspace vs Unicode into two batches with a 4 ms pause so Chromium/Telegram/Win11 Notepad never drop chars!
-pub fn replace_text(backspace_count: usize, text: &str, delimiter: Option<char>) {
-    let mut erase_inputs: Vec<INPUT> = Vec::with_capacity((backspace_count + 6) * 2);
-
-    // Release Ctrl/Alt modifiers if currently held (crucial when triggered by `Ctrl+Z` Undo!)
+fn push_release_modifiers(inputs: &mut Vec<INPUT>) {
     unsafe {
-        for &mod_vk in &[VK_LCONTROL, VK_RCONTROL, VK_CONTROL, VK_LMENU, VK_RMENU, VK_MENU] {
+        for &mod_vk in &[
+            VK_LCONTROL,
+            VK_RCONTROL,
+            VK_CONTROL,
+            VK_LMENU,
+            VK_RMENU,
+            VK_MENU,
+            VK_LSHIFT,
+            VK_RSHIFT,
+            VK_SHIFT,
+        ] {
             if (GetAsyncKeyState(mod_vk as i32) as u16 & 0x8000) != 0 {
-                erase_inputs.push(vk_input(mod_vk, true));
+                inputs.push(vk_input(mod_vk, true));
             }
         }
     }
+}
+
+/// Atomically send `backspace_count` Backspaces followed by `text` (and optional `delimiter`) via Unicode `SendInput`.
+/// Releases physically held `Ctrl`/`Alt`/`Shift` first and splits Backspace vs Unicode by 4 ms for Chromium/Telegram/Win11 Notepad.
+pub fn replace_text(backspace_count: usize, text: &str, delimiter: Option<char>) {
+    let mut erase_inputs: Vec<INPUT> = Vec::with_capacity((backspace_count + 10) * 2);
+    push_release_modifiers(&mut erase_inputs);
 
     for _ in 0..backspace_count {
         erase_inputs.push(vk_input(VK_BACK, false));
@@ -72,9 +85,27 @@ pub fn replace_text(backspace_count: usize, text: &str, delimiter: Option<char>)
     }
 
     let mut type_inputs: Vec<INPUT> = Vec::with_capacity((text.len() + 2) * 2);
-    for unit in text.encode_utf16() {
-        type_inputs.push(unicode_input(unit, false));
-        type_inputs.push(unicode_input(unit, true));
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\r' {
+            if chars.peek() == Some(&'\n') {
+                chars.next();
+            }
+            type_inputs.push(vk_input(0x0D, false));
+            type_inputs.push(vk_input(0x0D, true));
+        } else if ch == '\n' {
+            type_inputs.push(vk_input(0x0D, false));
+            type_inputs.push(vk_input(0x0D, true));
+        } else if ch == '\t' {
+            type_inputs.push(vk_input(0x09, false));
+            type_inputs.push(vk_input(0x09, true));
+        } else {
+            let mut tmp = [0u16; 2];
+            for unit in ch.encode_utf16(&mut tmp).iter().copied() {
+                type_inputs.push(unicode_input(unit, false));
+                type_inputs.push(unicode_input(unit, true));
+            }
+        }
     }
 
     if let Some(d) = delimiter {
@@ -103,8 +134,10 @@ pub fn toggle_capslock() {
 }
 
 /// Erase typed characters and replay raw ASCII keys as real VK strokes so Windows native CJK IME opens candidates.
+/// Uses layout-independent virtual key codes (`0x41..=0x5A`) so it works even when Windows default layout is RU/AR/HE!
 pub fn replay_ascii_to_ime(backspace_count: usize, latin_keys: &str) {
-    let mut inputs: Vec<INPUT> = Vec::with_capacity((backspace_count + latin_keys.len()) * 2);
+    let mut inputs: Vec<INPUT> = Vec::with_capacity((backspace_count + 10) * 2);
+    push_release_modifiers(&mut inputs);
     for _ in 0..backspace_count {
         inputs.push(vk_input(VK_BACK, false));
         inputs.push(vk_input(VK_BACK, true));
@@ -115,9 +148,9 @@ pub fn replay_ascii_to_ime(backspace_count: usize, latin_keys: &str) {
 
     let mut ime_inputs: Vec<INPUT> = Vec::with_capacity(latin_keys.len() * 2);
     for ch in latin_keys.chars() {
-        let vk_res = unsafe { VkKeyScanW(ch as u16) };
-        if vk_res != -1 {
-            let vk = (vk_res & 0xFF) as u16;
+        let up = ch.to_ascii_uppercase();
+        if up.is_ascii_uppercase() || up.is_ascii_digit() {
+            let vk = up as u16;
             ime_inputs.push(vk_input(vk, false));
             ime_inputs.push(vk_input(vk, true));
         }
@@ -126,6 +159,7 @@ pub fn replay_ascii_to_ime(backspace_count: usize, latin_keys: &str) {
 }
 
 /// Convert currently selected text in the active app using a clipboard save/restore round-trip.
+/// Aborts safely if clipboard sequence number does not change (never pastes stale clipboard secrets!).
 pub fn convert_selected_text(table: &LayoutTable, current_layout: LayoutId) -> Option<(String, String)> {
     if table.layouts.len() < 2 {
         return None;
@@ -133,19 +167,26 @@ pub fn convert_selected_text(table: &LayoutTable, current_layout: LayoutId) -> O
     let saved = read_clipboard_text();
     let seq_before = unsafe { GetClipboardSequenceNumber() };
 
-    let copy_seq = [
+    let mut copy_seq = Vec::with_capacity(14);
+    push_release_modifiers(&mut copy_seq);
+    copy_seq.extend_from_slice(&[
         vk_input(VK_CONTROL, false),
         vk_input(b'C' as u16, false),
         vk_input(b'C' as u16, true),
         vk_input(VK_CONTROL, true),
-    ];
+    ]);
     send_batch(&copy_seq);
 
-    for _ in 0..9 {
+    let mut copied = false;
+    for _ in 0..10 {
         thread::sleep(Duration::from_millis(10));
         if unsafe { GetClipboardSequenceNumber() } != seq_before {
+            copied = true;
             break;
         }
+    }
+    if !copied {
+        return None;
     }
 
     let selected = read_clipboard_text()?;
@@ -156,26 +197,49 @@ pub fn convert_selected_text(table: &LayoutTable, current_layout: LayoutId) -> O
         return None;
     }
 
-    let cur_idx = table
+    // Auto-detect which installed layout actually matches `selected` (handles user switching layout before selecting!)
+    let mut from_idx = table
         .layouts
         .iter()
         .position(|l| l.id == current_layout)
         .unwrap_or(0);
-    let next_idx = (cur_idx + 1) % table.layouts.len();
-    let from_badge = table.layouts[cur_idx].badge.clone();
+    let mut best_hits = table.layouts[from_idx]
+        .text_to_keys(&selected)
+        .iter()
+        .flatten()
+        .count();
+    for (idx, l) in table.layouts.iter().enumerate() {
+        let hits = l.text_to_keys(&selected).iter().flatten().count();
+        if hits > best_hits {
+            best_hits = hits;
+            from_idx = idx;
+        }
+    }
+
+    let next_idx = (from_idx + 1) % table.layouts.len();
+    let from_layout = table.layouts[from_idx].id;
+    let from_badge = table.layouts[from_idx].badge.clone();
     let to_layout = table.layouts[next_idx].id;
     let to_badge = table.layouts[next_idx].badge.clone();
 
-    if let Some(converted) = table.convert_text(&selected, current_layout, to_layout) {
-        switch_layout(to_layout);
-        replace_text(0, &converted, None);
-    }
+    let converted = table.convert_text(&selected, from_layout, to_layout);
+    let result = if let Some(conv) = converted {
+        if conv != selected {
+            switch_layout(to_layout);
+            replace_text(0, &conv, None);
+            Some((from_badge, to_badge))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
 
     if let Some(prev) = saved {
         write_clipboard_text(&prev);
     }
 
-    Some((from_badge, to_badge))
+    result
 }
 
 fn vk_input(vk: u16, key_up: bool) -> INPUT {
@@ -259,11 +323,15 @@ fn write_clipboard_text(text: &str) {
         let bytes = wide.len() * 2;
         let hmem = GlobalAlloc(GMEM_MOVEABLE, bytes);
         if !hmem.is_null() {
-            let dst = GlobalLock(hmem) as *mut u16;
-            if !dst.is_null() {
-                core::ptr::copy_nonoverlapping(wide.as_ptr(), dst, wide.len());
+            let ptr = GlobalLock(hmem) as *mut u16;
+            if !ptr.is_null() {
+                core::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
                 GlobalUnlock(hmem);
-                SetClipboardData(CF_UNICODETEXT, hmem as *mut core::ffi::c_void);
+                if SetClipboardData(CF_UNICODETEXT, hmem as *mut core::ffi::c_void).is_null() {
+                    GlobalFree(hmem);
+                }
+            } else {
+                GlobalFree(hmem);
             }
         }
         CloseClipboard();

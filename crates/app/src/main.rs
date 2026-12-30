@@ -118,7 +118,8 @@ fn main() {
                 layouts,
                 sys_lang,
                 fixed_count,
-                || {
+                |start_with_os| {
+                    let _ = layo_platform::set_autostart(start_with_os);
                     layo_platform::signal_config_reload();
                 },
             ) {

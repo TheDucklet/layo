@@ -406,7 +406,7 @@
     <div class="brand">
       <div class="brand-mark">L</div>
       <span class="brand-name">Layo</span>
-      <span class="brand-ver">v0.3.2</span>
+      <span class="brand-ver">v0.3.3</span>
     </div>
     <button class="nav-btn active" data-page="general" data-i18n="nav_general">General</button>
     <button class="nav-btn" data-page="languages" data-i18n="nav_languages">Languages</button>
@@ -928,11 +928,32 @@ document.querySelectorAll('.hotkey-rec').forEach(input => {
     e.preventDefault();
     e.stopPropagation();
     if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return;
+    // Bare Escape cancels recording cleanly
+    if (e.code === 'Escape' && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+      input.value = input.dataset.prev || '';
+      input.classList.remove('recording');
+      input.blur();
+      return;
+    }
+    // Map physical `e.code` so recording works identically on RU, UK, AR, HE, and EN layouts!
+    let mainKey = null;
+    if (/^Key[A-Z]$/.test(e.code)) mainKey = e.code.slice(3);
+    else if (/^Digit[0-9]$/.test(e.code)) mainKey = e.code.slice(5);
+    else if (/^F([1-9]|1[0-2])$/.test(e.code)) mainKey = e.code;
+    else if (e.code === 'Space') mainKey = 'Space';
+    else if (e.code === 'Pause') mainKey = 'Pause';
+    else if (e.code === 'Tab') mainKey = 'Tab';
+    else if (e.code === 'Escape') mainKey = 'Esc';
+    if (!mainKey) return;
+
+    // Require at least one modifier for alphanumeric/Space/Tab keys (never hijack plain typing!)
+    const needsMod = !(['Pause', 'Esc'].includes(mainKey) || /^F([1-9]|1[0-2])$/.test(mainKey));
+    if (needsMod && !e.ctrlKey && !e.altKey) return;
+
     const parts = [];
     if (e.ctrlKey) parts.push('Ctrl');
     if (e.altKey) parts.push('Alt');
     if (e.shiftKey) parts.push('Shift');
-    let mainKey = e.key === ' ' ? 'Space' : e.key === 'Escape' ? 'Esc' : e.key.length === 1 ? e.key.toUpperCase() : e.key;
     parts.push(mainKey);
     input.value = parts.join('+');
     input.classList.remove('recording');
