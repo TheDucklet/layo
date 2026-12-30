@@ -202,7 +202,10 @@ fn run_test_phrase(phrase: &str, table: &LayoutTable, mut cfg: Config) -> String
     let mut ts = 1000u64;
 
     let mut chars_with_space: Vec<char> = phrase.chars().collect();
-    if !chars_with_space.ends_with(&[' ']) && !chars_with_space.ends_with(&['!']) && !chars_with_space.ends_with(&['?']) {
+    if !matches!(
+        chars_with_space.last(),
+        Some(' ' | '!' | '?' | ')' | '&' | '/' | '^' | '$')
+    ) {
         chars_with_space.push(' ');
     }
 
@@ -220,7 +223,21 @@ fn run_test_phrase(phrase: &str, table: &LayoutTable, mut cfg: Config) -> String
             apply_test_action(&mut output, &mut cur_layout, &mut events_log, act, Some(' '));
         } else {
             let cur_map = table.by_id(cur_layout).unwrap_or(&src);
-            if let Some(Some(ks)) = cur_map.text_to_keys(&ch.to_string()).into_iter().next() {
+            // Physical keystrokes come from the initial typing layout (`src`), then map into
+            // the live `cur_layout` — matching what happens on a real keyboard after Layo switches!
+            let key_opt = src
+                .text_to_keys(&ch.to_string())
+                .into_iter()
+                .next()
+                .flatten()
+                .or_else(|| {
+                    cur_map
+                        .text_to_keys(&ch.to_string())
+                        .into_iter()
+                        .next()
+                        .flatten()
+                });
+            if let Some(ks) = key_opt {
                 let act = engine.process_event(InputEvent::KeyDown {
                     key: ks,
                     current_layout: cur_layout,
@@ -230,7 +247,12 @@ fn run_test_phrase(phrase: &str, table: &LayoutTable, mut cfg: Config) -> String
                     timestamp_ms: ts,
                 });
                 if act == EngineAction::None {
-                    output.push(ch);
+                    let mapped = cur_map.map_key(ks);
+                    if !mapped.is_empty() {
+                        output.push_str(mapped);
+                    } else {
+                        output.push(ch);
+                    }
                 } else {
                     apply_test_action(&mut output, &mut cur_layout, &mut events_log, act, None);
                 }

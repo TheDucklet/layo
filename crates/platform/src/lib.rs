@@ -117,6 +117,37 @@ pub fn system_ui_lang() -> &'static str {
     }
 }
 
+/// If a Layo Settings window is already open, restore & focus it and return `true`.
+pub fn focus_existing_settings_window() -> bool {
+    #[cfg(windows)]
+    {
+        windows::focus_existing_settings_window()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Return a one-line diagnostic snapshot of the foreground window context (used by `--diag`).
+pub fn diag_active_context() -> String {
+    #[cfg(windows)]
+    {
+        let (proc_name, full_path) = windows::active_process_info();
+        let gaming = windows::is_gaming_context(&proc_name, &full_path);
+        let pwd = windows::is_password_field();
+        let lang = windows::system_ui_lang();
+        format!(
+            "process=\"{}\" gaming={} password={} ui_lang={}",
+            proc_name, gaming, pwd, lang
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        format!("ui_lang={}", system_ui_lang())
+    }
+}
+
 /// Toggle OS login autostart for Layo.
 pub fn set_autostart(enabled: bool) -> Result<(), String> {
     #[cfg(windows)]

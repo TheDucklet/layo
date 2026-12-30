@@ -1,32 +1,30 @@
 <div align="center">
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="assets/logo-light.svg" />
-  <img alt="Layo" src="assets/logo-light.svg" width="210" />
-</picture>
+<a href="assets/logo-dark.svg#gh-dark-mode-only"><img alt="Layo" src="assets/logo-dark.svg#gh-dark-mode-only" width="180" /></a><a href="assets/logo-light.svg#gh-light-mode-only"><img alt="Layo" src="assets/logo-light.svg#gh-light-mode-only" width="180" /></a>
 
-<p><strong>Сверхлёгкий, приватный, кроссплатформенный автоматический переключатель раскладки клавиатуры.</strong></p>
+<p><strong>Сверхлёгкий, 100% офлайн, кроссплатформенный автоматический переключатель раскладки клавиатуры.</strong></p>
 
 <p>
   <a href="README.md">🇬🇧 English</a> &nbsp;·&nbsp; <strong>🇷🇺 Русский</strong>
 </p>
 
 <p>
-  <a href="https://github.com/TheDucklet/layo/actions/workflows/ci.yml"><img src="https://github.com/TheDucklet/layo/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
-  <a href="https://github.com/TheDucklet/layo/releases"><img src="https://img.shields.io/github/v/release/TheDucklet/layo?display_name=tag&color=18181b" alt="Release" /></a>
+  <a href="https://github.com/TheDucklet/layo/releases/latest"><img src="https://img.shields.io/github/v/release/TheDucklet/layo?display_name=tag&color=18181b" alt="Release" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-18181b.svg" alt="MIT License" /></a>
-  <img src="https://img.shields.io/badge/RAM-~1.5%20MB-18181b.svg" alt="RAM ~1.5 MB" />
+  <img src="https://img.shields.io/badge/RAM-%3C2%20MB-18181b.svg" alt="RAM < 2 MB" />
+  <img src="https://img.shields.io/badge/offline-100%25-18181b.svg" alt="100% Offline" />
   <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-18181b.svg" alt="Platforms" />
+</p>
+
+<p>
+  <a href="https://github.com/TheDucklet/layo/releases/latest/download/layo-windows-x86_64.exe"><strong>⬇ Скачать для Windows (.exe)</strong></a>
+  &nbsp;·&nbsp;
+  <a href="https://github.com/TheDucklet/layo/releases/latest">Все релизы и SHA256</a>
 </p>
 
 <br />
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/demo-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="assets/demo-light.svg" />
-  <img alt="Демонстрация Layo" src="assets/demo-light.svg" width="700" />
-</picture>
+<a href="assets/demo-dark.svg#gh-dark-mode-only"><img alt="Демонстрация Layo" src="assets/demo-dark.svg#gh-dark-mode-only" width="700" /></a><a href="assets/demo-light.svg#gh-light-mode-only"><img alt="Демонстрация Layo" src="assets/demo-light.svg#gh-light-mode-only" width="700" /></a>
 
 </div>
 
@@ -46,11 +44,11 @@
   - **Учёт 1-буквенных слов (`z ghbdtn` → `я привет`):** если перед переключённым словом было `z`, `f`, `d`, `ш` и т.п., Layo исправит оба слова сразу (`я привет`, `а как`, `в городе`, `i think`).
   - **Защита дописывания окончаний:** если вернуться мышью, стрелками или `Backspace` в конец слова (`адм` + `ин`, `красив` + `ая`), Layo не испортит дописанное окончание.
   - **Умный фикс случайного CapsLock:** если CapsLock забыт включённым и вышло `пРИВЕТ` / `hELLO`, Layo исправит на `Привет` / `Hello` и выключит CapsLock — при этом `iPHONE` / `iOS` / `eBay` с выключенным CapsLock никогда не трогаются.
-  - **Дефисы и знаки препинания:** корректно переводит слова через дефис (`ult-nj` → `где-то`) и слова перед `!`, `?`, `)` (`ghbdtn!` → `привет!`, `(ghbdtn)` → `(привет)`).
+  - **Дефисы, сленг и знаки препинания:** понимает живой сленг, слова через дефис (`ult-nj` → `где-то`) и оба варианта пунктуации в конце слова (`cjukfcty&` и `cjukfcty?` → `согласен?`, `ghbdtn/` → `привет.`, `ghbdtn!` → `привет!`, `(ghbdtn)` → `(привет)`).
   - **Опционально (выкл. по умолчанию):** аккуратное исправление опечаток (`првиет` → `привет`) и обязательный авто-дефис (`где то` → `где-то`, `из за` → `из-за`, не трогая свободные пары вроде `супер дупер`).
   - **Микро-баббл в стиле macOS Sonoma (`EN→RU` или `RU`):** аккуратный бейдж `46×17 px` с мягкой тенью справа сверху над словом, сам подстраивающийся под светлый/тёмный фон приложения под курсором.
   - **Ручной хоткей (`Ctrl+Shift+Space` или `Pause`):** работает на любых ноутбуках без клавиши `Pause` — конвертирует выделенную фразу или последнее слово.
-  - **4-уровневая защита в играх и паролях:** автоматическая пауза без единого всплывающего окна в полноэкранных, безрамочных, играх со скрытым курсором, играх из Steam/Epic/Riot/Roblox/Battle.net, при удержании WASD, в полях паролей и IDE (`Code.exe`, `WindowsTerminal.exe`, `cmd.exe`).
+  - **4-уровневая защита в играх и паролях:** автоматическая пауза без единого всплывающего окна в эксклюзивном D3D fullscreen, безрамочных играх, играх с захватом курсора (`ClipCursor`), играх из Steam/Epic/Riot/Roblox/Battle.net, при удержании WASD, в полях паролей и IDE (`Code.exe`, `WindowsTerminal.exe`, `cmd.exe`).
 - **Локализованное окно настроек по запросу:** автоматически подстраивается под язык системы (RU / EN / UK / DE / ES / FR / ZH / AR) и светлую/тёмную тему, с автосохранением, записью хоткеев и живой Тест-лабораторией. Левый клик по иконке **L** в трее открывает настройки; при закрытии процесс полностью выгружается (**0 байт** в RAM демона).
 
 > **Поддержка платформ:** **Windows** (`WH_KEYBOARD_LL` + ленивый MSAA + Sonoma-баббл + High-DPI трей + Settings UI), **macOS** (`CGEventTap` + Carbon `TIS`/`UCKeyTranslate` + `Cmd+Z` + `IsSecureEventInputEnabled`), **Linux X11** (`XRecord` + `XKB` + `XTest` + `Ctrl+Z`). *(Чистый Wayland блокирует глобальный перехват клавиш на уровне протокола — используйте XWayland/X11.)*

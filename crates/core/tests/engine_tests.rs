@@ -20,7 +20,8 @@ use layo_core::packs::{registry_all, registry_for_languages};
 fn build_en_layout() -> LayoutMap {
     let mut m = LayoutMap::new(1, "en", ScriptFamily::Latin, false);
     let pairs = [
-        (0x02, "1", "!"), (0x0A, "9", "("), (0x0B, "0", ")"), (0x0C, "-", "_"),
+        (0x02, "1", "!"), (0x05, "4", "$"), (0x07, "6", "^"), (0x08, "7", "&"),
+        (0x0A, "9", "("), (0x0B, "0", ")"), (0x0C, "-", "_"),
         (0x10, "q", "Q"), (0x11, "w", "W"), (0x12, "e", "E"), (0x13, "r", "R"),
         (0x14, "t", "T"), (0x15, "y", "Y"), (0x16, "u", "U"), (0x17, "i", "I"),
         (0x18, "o", "O"), (0x19, "p", "P"), (0x1A, "[", "{"), (0x1B, "]", "}"),
@@ -40,7 +41,8 @@ fn build_en_layout() -> LayoutMap {
 fn build_ru_layout() -> LayoutMap {
     let mut m = LayoutMap::new(2, "ru", ScriptFamily::Cyrillic, false);
     let pairs = [
-        (0x02, "1", "!"), (0x0A, "9", "("), (0x0B, "0", ")"), (0x0C, "-", "_"),
+        (0x02, "1", "!"), (0x05, "4", ";"), (0x07, "6", ":"), (0x08, "7", "?"),
+        (0x0A, "9", "("), (0x0B, "0", ")"), (0x0C, "-", "_"),
         (0x10, "й", "Й"), (0x11, "ц", "Ц"), (0x12, "у", "У"), (0x13, "к", "К"),
         (0x14, "е", "Е"), (0x15, "н", "Н"), (0x16, "г", "Г"), (0x17, "ш", "Ш"),
         (0x18, "щ", "Щ"), (0x19, "з", "З"), (0x1A, "х", "Х"), (0x1B, "ъ", "Ъ"),
@@ -499,4 +501,151 @@ fn test_v03_suffix_edit_guard_capslock_iphone_and_wasd_repeats() {
     // 4. WASD held key repeat (`wwww` + Space) -> ignored safely!
     engine.process_event(InputEvent::ResetContext);
     assert_eq!(type_word(&mut engine, "wwww", 1), EngineAction::None);
+}
+
+#[test]
+fn test_v031_slang_and_trailing_shift_punctuation() {
+    let reg = registry_for_languages(&["en", "ru"]);
+    let table = LayoutTable::new(vec![build_en_layout(), build_ru_layout()]);
+    let mut engine = Engine::new(Config::default(), table.clone(), reg);
+
+    // 1. Modern RU chat slang typed in EN layout
+    for (typed, expected) in [
+        ("xt", "че"),
+        ("[p", "хз"),
+        ("cgc", "спс"),
+        ("dyfneht", "внатуре"),
+        ("dfot", "ваще"),
+    ] {
+        engine.process_event(InputEvent::ResetContext);
+        match type_word(&mut engine, typed, 1) {
+            EngineAction::AutoReplace { replacement, .. } => assert_eq!(
+                replacement, expected,
+                "expected {} -> {}",
+                typed, expected
+            ),
+            other => panic!("expected {} -> {}, got {:?}", typed, expected, other),
+        }
+    }
+
+    // 2. Modern EN chat slang MUST NOT be corrupted into RU!
+    for valid_en in ["lol", "kek", "gg", "bro", "wtf", "idk", "pls", "btw", "api", "git"] {
+        engine.process_event(InputEvent::ResetContext);
+        assert_eq!(
+            type_word(&mut engine, valid_en, 1),
+            EngineAction::None,
+            "EN slang `{}` was falsely switched!",
+            valid_en
+        );
+    }
+
+    // 3. Full real-user phrase simulation: `ns xt dyfneht rfr ns ;bdtim` -> `ты че внатуре как ты живешь`
+    engine.process_event(InputEvent::ResetContext);
+    let src = table.by_id(1).unwrap().clone();
+    let mut cur_layout = 1u64;
+    let mut out = String::new();
+    let mut ts = 5000u64;
+    for ch in "ns xt dyfneht rfr ns ;bdtim ".chars() {
+        ts += 25;
+        if ch == ' ' {
+            match engine.process_event(InputEvent::Delimiter {
+                ch: ' ',
+                current_layout: cur_layout,
+                process_name: "Telegram.exe".into(),
+                is_password: false,
+                is_fullscreen_game: false,
+                timestamp_ms: ts,
+            }) {
+                EngineAction::AutoReplace {
+                    target_layout,
+                    backspace_count,
+                    replacement,
+                    delimiter,
+                    ..
+                } => {
+                    for _ in 0..backspace_count {
+                        out.pop();
+                    }
+                    out.push_str(&replacement);
+                    if let Some(d) = delimiter {
+                        out.push(d);
+                    }
+                    cur_layout = target_layout;
+                }
+                _ => out.push(' '),
+            }
+        } else {
+            let ks = src.text_to_keys(&ch.to_string())[0].unwrap();
+            let cur_map = table.by_id(cur_layout).unwrap();
+            let act = engine.process_event(InputEvent::KeyDown {
+                key: ks,
+                current_layout: cur_layout,
+                process_name: "Telegram.exe".into(),
+                is_password: false,
+                is_fullscreen_game: false,
+                timestamp_ms: ts,
+            });
+            assert_eq!(act, EngineAction::None);
+            out.push_str(cur_map.map_key(ks));
+        }
+    }
+    assert_eq!(out.trim_end(), "ты че внатуре как ты живешь");
+
+    // 4. Trailing shift-punctuation BOTH ways: `cjukfcty&` AND `cjukfcty?` -> `согласен?`,
+    //    `ghbdtn/` -> `привет.`, `ghbdtn^` -> `привет:`, `ghbdtn$` -> `привет;`
+    for (typed, expected_word, expected_delim) in [
+        ("cjukfcty&", "согласен", '?'),
+        ("cjukfcty?", "согласен", '?'),
+        ("ghbdtn/", "привет", '.'),
+        ("ghbdtn^", "привет", ':'),
+        ("ghbdtn$", "привет", ';'),
+    ] {
+        engine.process_event(InputEvent::ResetContext);
+        let mut last_act = EngineAction::None;
+        for opt_k in src.text_to_keys(typed) {
+            let k = opt_k.unwrap();
+            last_act = engine.process_event(InputEvent::KeyDown {
+                key: k,
+                current_layout: 1,
+                process_name: "Telegram.exe".into(),
+                is_password: false,
+                is_fullscreen_game: false,
+                timestamp_ms: 6000,
+            });
+        }
+        match last_act {
+            EngineAction::AutoReplace {
+                replacement,
+                delimiter,
+                ..
+            } => {
+                assert_eq!(replacement, expected_word, "word mismatch for {}", typed);
+                assert_eq!(
+                    delimiter,
+                    Some(expected_delim),
+                    "delimiter mismatch for {}",
+                    typed
+                );
+            }
+            other => panic!("expected AutoReplace for {}, got {:?}", typed, other),
+        }
+    }
+
+    // 5. Safety immunity for `AT&T`, `http://`, `src/main`, `100$`
+    for safe in ["AT&T", "http://", "src/main", "100$"] {
+        engine.process_event(InputEvent::ResetContext);
+        for opt_k in src.text_to_keys(safe) {
+            if let Some(k) = opt_k {
+                let act = engine.process_event(InputEvent::KeyDown {
+                    key: k,
+                    current_layout: 1,
+                    process_name: "Telegram.exe".into(),
+                    is_password: false,
+                    is_fullscreen_game: false,
+                    timestamp_ms: 7000,
+                });
+                assert_eq!(act, EngineAction::None, "`{}` falsely triggered!", safe);
+            }
+        }
+    }
 }

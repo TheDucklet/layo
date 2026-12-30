@@ -27,6 +27,17 @@ fn main() {
         return;
     }
 
+    if args.iter().any(|a| a == "--diag") {
+        let table = layo_platform::query_installed_layouts();
+        println!(
+            "Layo {} diag: {} layouts={}",
+            env!("CARGO_PKG_VERSION"),
+            layo_platform::diag_active_context(),
+            table.layouts.len()
+        );
+        return;
+    }
+
     if args.iter().any(|a| a == "--layouts") {
         let table = layo_platform::query_installed_layouts();
         println!("Detected {} OS keyboard layout(s):", table.layouts.len());
@@ -87,6 +98,9 @@ fn main() {
     }
 
     if args.iter().any(|a| a == "--settings") {
+        if layo_platform::focus_existing_settings_window() {
+            return;
+        }
         #[cfg(feature = "settings-ui")]
         {
             let cfg_path = Config::config_path();

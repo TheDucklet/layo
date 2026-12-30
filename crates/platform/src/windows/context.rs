@@ -20,13 +20,12 @@ use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
-use windows_sys::Win32::UI::Shell::{
-    SHQueryUserNotificationState, QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN,
-};
+use windows_sys::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_RUNNING_D3D_FULL_SCREEN};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetCursorInfo, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetWindowLongW,
-    GetWindowRect, GetWindowThreadProcessId, CURSORINFO, CURSOR_SHOWING, GUITHREADINFO, GWL_STYLE,
-    WS_CAPTION,
+    FindWindowW, GetClipCursor, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo,
+    GetSystemMetrics, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId,
+    SetForegroundWindow, ShowWindow, GUITHREADINFO, GWL_STYLE, SM_CXVIRTUALSCREEN,
+    SM_CYVIRTUALSCREEN, SW_RESTORE, WS_CAPTION,
 };
 
 const ES_PASSWORD: i32 = 0x0020;
@@ -189,26 +188,32 @@ pub fn active_process_info() -> (String, String) {
     }
 }
 
-/// 4-signal modern PC game detector (catches exclusive fullscreen, borderless fullscreen,
-/// hidden-cursor 3D games, AND windowed Steam/Epic/Riot/Roblox/Battle.net/Xbox games!).
+/// If a Layo Settings window is already open, restore and focus it and return `true`.
+pub fn focus_existing_settings_window() -> bool {
+    let title: Vec<u16> = "Layo\0".encode_utf16().collect();
+    unsafe {
+        let hwnd = FindWindowW(core::ptr::null(), title.as_ptr());
+        if !hwnd.is_null() {
+            ShowWindow(hwnd, SW_RESTORE);
+            SetForegroundWindow(hwnd);
+            return true;
+        }
+    }
+    false
+}
+
+/// 4-signal modern PC game detector (catches exclusive D3D fullscreen, cursor-locked 3D games,
+/// windowed Steam/Epic/Riot/Roblox/Battle.net/Xbox games, and true borderless fullscreen games).
+/// Never uses `CURSOR_SHOWING == 0` because Windows hides the mouse cursor while typing by default!
 pub fn is_gaming_context(process_name: &str, full_path_lower: &str) -> bool {
     unsafe {
         // Signal 1: Exclusive D3D fullscreen
         let mut state = 0i32;
-        if SHQueryUserNotificationState(&mut state) == 0
-            && (state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_BUSY)
-        {
+        if SHQueryUserNotificationState(&mut state) == 0 && state == QUNS_RUNNING_D3D_FULL_SCREEN {
             return true;
         }
 
-        // Signal 2: Hidden mouse cursor (3D / FPS / Action / MOBA / Minecraft / Roblox active gameplay!)
-        let mut ci: CURSORINFO = core::mem::zeroed();
-        ci.cbSize = core::mem::size_of::<CURSORINFO>() as u32;
-        if GetCursorInfo(&mut ci) != 0 && (ci.flags & CURSOR_SHOWING) == 0 {
-            return true;
-        }
-
-        // Signal 3: Known game store installation paths (works even in windowed games!)
+        // Signal 2: Known game store installation paths (works even in windowed games!)
         for marker in &[
             "\\steamapps\\common\\",
             "\\epic games\\",
@@ -226,8 +231,6 @@ pub fn is_gaming_context(process_name: &str, full_path_lower: &str) -> bool {
             }
         }
 
-        // Signal 4: Borderless fullscreen windowed game (covers full monitor & has no caption bar,
-        // excluding normal browsers/editors/shell)
         let proc_l = process_name.to_ascii_lowercase();
         let is_known_desktop_app = matches!(
             proc_l.as_str(),
@@ -250,7 +253,34 @@ pub fn is_gaming_context(process_name: &str, full_path_lower: &str) -> bool {
                 | "notion.exe"
                 | "slack.exe"
                 | "layo.exe"
+                | "powershell.exe"
+                | "pwsh.exe"
+                | "cmd.exe"
+                | "conhost.exe"
         );
+
+        // Signal 3: Active cursor confinement (`ClipCursor`) used by 3D/FPS/MOBA/RTS games
+        // (ignores known desktop apps so window drag/menus never falsely trigger)
+        if !is_known_desktop_app && !proc_l.is_empty() {
+            let mut clip: RECT = core::mem::zeroed();
+            if GetClipCursor(&mut clip) != 0 {
+                let clip_w = clip.right - clip.left;
+                let clip_h = clip.bottom - clip.top;
+                let virt_w = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+                let virt_h = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+                if clip_w > 0
+                    && clip_h > 0
+                    && virt_w > 0
+                    && virt_h > 0
+                    && (clip_w < virt_w - 16 || clip_h < virt_h - 16)
+                {
+                    return true;
+                }
+            }
+        }
+
+        // Signal 4: Borderless fullscreen windowed game (covers full monitor including taskbar,
+        // has no caption bar, and is not a known desktop app)
         if !is_known_desktop_app && !proc_l.is_empty() {
             let hwnd = GetForegroundWindow();
             if !hwnd.is_null() {

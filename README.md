@@ -1,32 +1,30 @@
 <div align="center">
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="assets/logo-light.svg" />
-  <img alt="Layo" src="assets/logo-light.svg" width="210" />
-</picture>
+<a href="assets/logo-dark.svg#gh-dark-mode-only"><img alt="Layo" src="assets/logo-dark.svg#gh-dark-mode-only" width="180" /></a><a href="assets/logo-light.svg#gh-light-mode-only"><img alt="Layo" src="assets/logo-light.svg#gh-light-mode-only" width="180" /></a>
 
-<p><strong>Ultra-lightweight, privacy-first, cross-platform automatic keyboard layout switcher.</strong></p>
+<p><strong>Ultra-lightweight, 100% offline, cross-platform automatic keyboard layout switcher.</strong></p>
 
 <p>
   <strong>🇬🇧 English</strong> &nbsp;·&nbsp; <a href="README.ru.md">🇷🇺 Русский</a>
 </p>
 
 <p>
-  <a href="https://github.com/TheDucklet/layo/actions/workflows/ci.yml"><img src="https://github.com/TheDucklet/layo/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
-  <a href="https://github.com/TheDucklet/layo/releases"><img src="https://img.shields.io/github/v/release/TheDucklet/layo?display_name=tag&color=18181b" alt="Release" /></a>
+  <a href="https://github.com/TheDucklet/layo/releases/latest"><img src="https://img.shields.io/github/v/release/TheDucklet/layo?display_name=tag&color=18181b" alt="Release" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-18181b.svg" alt="MIT License" /></a>
-  <img src="https://img.shields.io/badge/RAM-~1.5%20MB-18181b.svg" alt="RAM ~1.5 MB" />
+  <img src="https://img.shields.io/badge/RAM-%3C2%20MB-18181b.svg" alt="RAM < 2 MB" />
+  <img src="https://img.shields.io/badge/offline-100%25-18181b.svg" alt="100% Offline" />
   <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-18181b.svg" alt="Platforms" />
+</p>
+
+<p>
+  <a href="https://github.com/TheDucklet/layo/releases/latest/download/layo-windows-x86_64.exe"><strong>⬇ Download for Windows (.exe)</strong></a>
+  &nbsp;·&nbsp;
+  <a href="https://github.com/TheDucklet/layo/releases/latest">All Releases &amp; Checksums</a>
 </p>
 
 <br />
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/demo-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="assets/demo-light.svg" />
-  <img alt="Layo Demo" src="assets/demo-light.svg" width="700" />
-</picture>
+<a href="assets/demo-dark.svg#gh-dark-mode-only"><img alt="Layo Demo" src="assets/demo-dark.svg#gh-dark-mode-only" width="700" /></a><a href="assets/demo-light.svg#gh-light-mode-only"><img alt="Layo Demo" src="assets/demo-light.svg#gh-light-mode-only" width="700" /></a>
 
 </div>
 
@@ -46,11 +44,11 @@ Forgot to switch your keyboard layout and typed `ghbdtn` instead of `приве�
   - **Retroactive 1-Letter Merge:** Forgot layout on a short word like `z ghbdtn` or `f rfr` or `ш ерштл`? As soon as the next word switches, Layo fixes both (`я привет`, `а как`, `i think`).
   - **Mid-Word / Suffix Edit Guard:** Go back to fix the ending of a word (`адм` + `ин`, `красив` + `ая`) via mouse, arrows, or Backspace — Layo never corrupts the ending.
   - **Hardware-Verified CapsLock Fix:** Accidentally left CapsLock ON and typed `пРИВЕТ` or `hELLO`? Layo fixes it to `Привет` / `Hello` and turns CapsLock OFF — while intentional mixed-case words like `iPHONE` / `iOS` / `eBay` are 100% untouched.
-  - **Hyphens & Punctuation:** Handles hyphenated words (`ult-nj` → `где-то`) and punctuation boundaries (`ghbdtn!` → `привет!`, `(ghbdtn)` → `(привет)`).
+  - **Hyphens, Slang & Trailing Punctuation:** Handles hyphenated words (`ult-nj` → `где-то`), everyday chat slang, and both shifted & direct trailing punctuation (`cjukfcty&` or `cjukfcty?` → `согласен?`, `ghbdtn/` → `привет.`, `ghbdtn!` → `привет!`, `(ghbdtn)` → `(привет)`).
   - **Opt-in Typo Fix & Smart Auto-Hyphen (OFF by default):** Optionally enable Damerau-Levenshtein-1 slip correction (`првиет` → `привет`) and closed-class mandatory hyphenation (`где то` → `где-то`, `из за` → `из-за`, never touching loose pairs like `супер дупер`).
   - **Sonoma-Style Micro-Bubble (`EN→RU` or `RU`):** Compact `46×17 px` bubble with soft shadow floating top-right above the replaced word, auto-matching the dark/light background behind your cursor.
   - **Manual Hotkey (`Ctrl+Shift+Space` or `Pause`):** Convert the last word or any highlighted phrase on demand — works on every laptop without a Pause key.
-  - **4-Signal Gaming & Context Guard:** Automatically pauses (with zero popups!) in exclusive fullscreen, borderless fullscreen, hidden-cursor 3D games, Steam/Epic/Riot/Roblox/Battle.net paths, WASD hold-repeats, password fields, and developer apps (`Code.exe`, `WindowsTerminal.exe`, `cmd.exe`).
+  - **4-Signal Gaming & Context Guard:** Automatically pauses (with zero popups!) in exclusive D3D fullscreen, borderless fullscreen, cursor-locked 3D games (`ClipCursor`), Steam/Epic/Riot/Roblox/Battle.net paths, WASD hold-repeats, password fields, and developer apps (`Code.exe`, `WindowsTerminal.exe`, `cmd.exe`).
 - **Localized On-Demand Settings UI:** Automatically matches your OS display language (EN / RU / UK / DE / ES / FR / ZH / AR) with System/Light/Dark theme, instant auto-save, shortcut recorder, and live phrase Test Lab. Click the tray icon (or launch `layo` again) to open; exits completely on close so the daemon retains **0 bytes** of GUI memory.
 
 > **Platform Support:** **Windows** (`WH_KEYBOARD_LL` + lazy MSAA caret + Sonoma Bubble OSD + High-DPI tray + Settings UI), **macOS** (`CGEventTap` + Carbon `TIS`/`UCKeyTranslate` + `Cmd+Z` + `IsSecureEventInputEnabled`), and **Linux X11** (`XRecord` + `XKB` + `XTest` + `Ctrl+Z`). *(Wayland blocks global keystroke sniffing by design; use XWayland/X11.)*
@@ -108,12 +106,12 @@ Any software that observes keyboard events deserves strict scrutiny. Layo is eng
 
 ```text
 crates/
-├── core/         # Platform-independent engine (0 deps): KeyBuffer, LayoutTable, LYO1 N-grams, Hangul, CJK FSM
+├── core/         # Platform-independent engine (0 deps): KeyBuffer, LayoutTable, LYO2 N-grams, Hangul, CJK FSM
 ├── platform/     # OS backends: Windows (Win32 hooks/OSD/tray), macOS (CGEventTap/TIS), Linux (X11/Wayland)
 ├── settings-ui/  # Isolated on-demand Settings window (runs only on --settings, 0 daemon RAM)
 └── app/          # Thin binary entrypoint
 tools/
-└── build_lang_packs.py  # Offline compiler generating 25 compact binary .lang models (~65 KB total)
+└── build_lang_packs.py  # Offline compiler generating 25 compact binary LYO2 .lang models (~670 KB total)
 ```
 
 ---

@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: [main]
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -30,8 +34,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev
 
-      - name: Verify language pack compiler
-        run: python3 tools/build_lang_packs.py || python tools/build_lang_packs.py
+      - name: Verify compiled LYO2 language packs
+        run: python3 tools/build_lang_packs.py --verify-only || python tools/build_lang_packs.py --verify-only
 
       - name: Run core unit tests
         run: cargo test -p layo-core

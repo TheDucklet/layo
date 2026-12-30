@@ -230,7 +230,7 @@ impl Config {
 
     pub fn to_toml(&self) -> String {
         let mut s = String::with_capacity(720);
-        s.push_str("# Layo Configuration — https://github.com/TheDucklet/layo\n\n");
+        s.push_str("# Layo Configuration - https://github.com/TheDucklet/layo\n\n");
         s.push_str("[general]\n");
         s.push_str(&format!("enabled = {}\n", self.enabled));
         s.push_str(&format!("mode = \"{}\"\n", self.mode.as_str()));

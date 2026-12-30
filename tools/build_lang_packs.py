@@ -94,6 +94,33 @@ LANG_META: dict[str, tuple[int, bool]] = {
     "ko": (1, False),
 }
 
+# Modern everyday chat slang & dev shorthand (supplements formal subtitle corpora, < 1 KB impact)
+CHAT_SLANG: dict[str, str] = {
+    "ru": (
+        "че чо чё ща щас спс пж пжлст хз крч мб норм прив ку го изи имба кринж рофл кек лол "
+        "чел бро типо типа внатуре жиза вайб чилл чил треш хрень жесть топ ага угу сорян сори "
+        "лан походу ваще кста ток ниче ничё чет чёт нету прост база винда линукс телега телегу "
+        "телеге инста тикток ютуб стрим катка тильт флекс хайп краш душнила пруф пруфы донат "
+        "баг баги фича фикс релиз коммит пуш гит гитхаб деплой сервак комп ноут проц видюха "
+        "оперативка клава мышка моник микро чат нейросетка нейронка скрин скрины видос видосы "
+        "фотка фотки созвон дедлайн таска таски апдейт патч лаг лаги лагает пинг фпс живешь "
+        "живёшь делаешь пишешь знаешь можешь хочешь видишь слышишь думаешь работаешь играешь"
+    ),
+    "uk": (
+        "шо щас спс пж хз крч мб норм прив го ізі імба крінж рофл кек лол чел бро тіпа жиза "
+        "вайб чіл треш жесть топ ага угу сорян лан походу ваще кста тіки прост база вінда "
+        "лінукс телега баг фіча фікс реліз коміт пуш гіт комп ноут клава мишка монік скрін "
+        "відос фотка"
+    ),
+    "en": (
+        "lol kek lmao rofl gg ez wp wtf idk tbh imo imho omg bro bruh thx ty tysm pls plz "
+        "ok okay yep nope nah yeah yup brb afk btw irl sus vibe vibes cringe based goat mid "
+        "diff meta nerf buff rng fps ping lag bug fix dev app api cli gui sdk git hub repo "
+        "push pull merge commit branch prod lint build test docs todo wip asap fyi eta faq "
+        "url http https json html css yaml toml rust cargo linux macos"
+    ),
+}
+
 # Minimal fallback seed words (guarantees offline builds work even without network)
 FALLBACK_SEEDS: dict[str, str] = {
     "en": "the be to of and in that have it for not on with he as you do at this but his by from they we say her she or an will my one all would there their what so up out if about who get which go me when make can like time no just him know take people into year your good some could them see other than then now look only come its over think also back after use two how our work first well way even new want because any these give day most us hello world thanks please sorry yes okay ok sure maybe great awesome nice cool fine right left help need today tomorrow yesterday morning evening night week month friend family home house room computer keyboard language switch layout window screen system program software code project message chat email file folder document open close save delete copy paste search find check start stop pause resume settings config options update version release download install run write read send receive word words sentence text letter change replace undo cancel confirm apply test working works done ready wait error problem issue fixed solution idea thought question answer explain understand remember forget love life music video game movie book food water coffee tea weather sun rain snow city street car train plane travel money price shop buy sell order pay free fast quick slow small big large little short long high low light dark color white black red blue green yellow",
@@ -279,7 +306,23 @@ def main() -> None:
         action="store_true",
         help="Download open-source 50k frequency corpora into tools/.corpora_cache/ first.",
     )
+    parser.add_argument(
+        "--verify-only",
+        action="store_true",
+        help="Verify existing compiled LYO2 .lang packs in --out-dir without rebuilding.",
+    )
     args = parser.parse_args()
+
+    if args.verify_only:
+        total = 0
+        for lang in sorted(LANG_META):
+            p = args.out_dir / f"{lang}.lang"
+            data = p.read_bytes()
+            assert data[:4] == b"LYO2" and data[4] == 2, f"Invalid LYO2 header in {p}"
+            total += len(data)
+        print(f"Verified {len(LANG_META)} LYO2 language packs ({total / 1024:.1f} KB total).")
+        return
+
     args.out_dir.mkdir(parents=True, exist_ok=True)
 
     if args.fetch_corpora:
@@ -297,6 +340,11 @@ def main() -> None:
         for tok in re.findall(r"[^\W\d_]+", seed_text.lower(), flags=re.UNICODE):
             if is_valid_script_word(lang, tok):
                 weights.append((tok, 5000))
+        # Modern chat slang & dev shorthand (ensures high-frequency coverage in short_words)
+        slang_text = CHAT_SLANG.get(lang, "")
+        for tok in re.findall(r"[^\W\d_]+", slang_text.lower(), flags=re.UNICODE):
+            if is_valid_script_word(lang, tok):
+                weights.append((tok, 25000))
 
         # Balanced size/accuracy caps so all 25 packs fit in ~480 KB total (keeping daemon RAM < 2 MB!)
         max_tris = 3500 if ext.exists() else 1800

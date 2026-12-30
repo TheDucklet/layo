@@ -25,7 +25,7 @@
     <rect x="572" y="68" width="96" height="26" rx="13" class="pill"/>
     <text x="620" y="85" text-anchor="middle" class="pill-txt">EN → RU</text>
     <text x="52" y="112" class="mono"><tspan class="wrong">ghbdtn</tspan><tspan dx="16" class="muted">→</tspan><tspan dx="16" class="ok">привет</tspan></text>
-    <text x="52" y="136" class="muted">Wrong layout fixed on Space · Esc to undo &amp; ignore</text>
+    <text x="52" y="136" class="muted">Wrong layout fixed on Space · Ctrl+Z to undo &amp; ignore</text>
   </g>
   <g class="s2">
     <rect x="572" y="68" width="96" height="26" rx="13" class="pill"/>

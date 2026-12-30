@@ -279,11 +279,23 @@ impl<'a> Engine<'a> {
 
                 let is_letter_anywhere = self.layouts.is_letter_in_any_layout(k);
 
-                // Sentence-ending punctuation that is NOT a letter in ANY installed layout
-                if !is_letter_anywhere && matches!(cur_out, "!" | "?" | ")") && !self.buffer.is_empty() {
+                // Sentence-ending & layout-shifted trailing punctuation that is NOT a letter in ANY layout.
+                // Handles BOTH `cjukfcty&` (RU Shift+7 -> `?`) AND `cjukfcty?` (EN Shift+/ -> `?`),
+                // plus `ghbdtn/` (RU `/` -> `.`), `ghbdtn^` (`:`), `ghbdtn$` (`;`), `ghbdtn!`, `(ghbdtn)`.
+                let is_trailing_slash = cur_out == "/" && !self.buffer.is_empty() && {
+                    let cur_buf = cur_map
+                        .map(|l| l.map_sequence(self.buffer.as_slice()))
+                        .unwrap_or_default();
+                    !cur_buf.contains(':') && !cur_buf.contains('/')
+                };
+                if !is_letter_anywhere
+                    && (matches!(cur_out, "!" | "?" | ")" | "&" | "^" | "$") || is_trailing_slash)
+                    && !self.buffer.is_empty()
+                {
                     let delim_ch = cur_out.chars().next().unwrap_or(' ');
-                    return self.evaluate_delimiter(
+                    return self.evaluate_delimiter_with_key(
                         delim_ch,
+                        Some(k),
                         current_layout,
                         &process_name,
                         is_password,
@@ -330,6 +342,28 @@ impl<'a> Engine<'a> {
     fn evaluate_delimiter(
         &mut self,
         ch: char,
+        current_layout: LayoutId,
+        process_name: &str,
+        is_password: bool,
+        is_fullscreen_game: bool,
+        timestamp_ms: u64,
+    ) -> EngineAction {
+        self.evaluate_delimiter_with_key(
+            ch,
+            None,
+            current_layout,
+            process_name,
+            is_password,
+            is_fullscreen_game,
+            timestamp_ms,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn evaluate_delimiter_with_key(
+        &mut self,
+        ch: char,
+        delim_key: Option<KeyStroke>,
         current_layout: LayoutId,
         process_name: &str,
         is_password: bool,
@@ -441,6 +475,23 @@ impl<'a> Engine<'a> {
                     let mut full_orig = orig_text.clone();
                     let mut full_replacement = format!("{}{}", replacement, trailing_suffix);
 
+                    // Remap layout-shifted trailing punctuation (`&`->`?`, `/`->`.`, `^`->`:`, `$`->`;`)
+                    // using the target layout, while preserving explicit `?`, `!`, `)`.
+                    let final_delim = if matches!(ch, '&' | '^' | '$' | '/') {
+                        delim_key
+                            .and_then(|dk| self.layouts.by_id(target_layout).map(|m| m.map_key(dk)))
+                            .and_then(|s| {
+                                let mut chars = s.chars();
+                                match (chars.next(), chars.next()) {
+                                    (Some(c), None) if !c.is_alphanumeric() => Some(c),
+                                    _ => None,
+                                }
+                            })
+                            .unwrap_or(ch)
+                    } else {
+                        ch
+                    };
+
                     // Retroactive 1-letter / short-word merge (`z ghbdtn` -> `я привет`)
                     if let Some(pw) = prev_word {
                         if pw.layout_id == current_layout && pw.keys.len() <= 2 {
@@ -480,7 +531,7 @@ impl<'a> Engine<'a> {
                         original_keys: keys,
                         original_text: full_orig,
                         replaced_text: full_replacement.clone(),
-                        delimiter: Some(ch),
+                        delimiter: Some(final_delim),
                         from_layout: current_layout,
                         from_badge: from_badge.clone(),
                         to_layout: target_layout,
@@ -492,7 +543,7 @@ impl<'a> Engine<'a> {
                         target_layout,
                         backspace_count: total_bs,
                         replacement: full_replacement,
-                        delimiter: Some(ch),
+                        delimiter: Some(final_delim),
                         from_badge,
                         to_badge: target_badge,
                         show_osd: self.config.show_osd,

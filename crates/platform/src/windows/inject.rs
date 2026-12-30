@@ -45,46 +45,55 @@ pub fn switch_layout(target: LayoutId) {
 }
 
 /// Atomically send `backspace_count` Backspaces followed by `text` (and optional `delimiter`) via Unicode `SendInput`.
-/// Releases physically held `Ctrl`/`Alt` first so `Ctrl+Z` Undo never turns `VK_BACK` into `Ctrl+Backspace`!
+/// Releases physically held `Ctrl`/`Alt` first so `Ctrl+Z` Undo never turns `VK_BACK` into `Ctrl+Backspace`,
+/// and splits Backspace vs Unicode into two batches with a 4 ms pause so Chromium/Telegram/Win11 Notepad never drop chars!
 pub fn replace_text(backspace_count: usize, text: &str, delimiter: Option<char>) {
-    let mut inputs: Vec<INPUT> = Vec::with_capacity((backspace_count + text.len() + 6) * 2);
+    let mut erase_inputs: Vec<INPUT> = Vec::with_capacity((backspace_count + 6) * 2);
 
     // Release Ctrl/Alt modifiers if currently held (crucial when triggered by `Ctrl+Z` Undo!)
     unsafe {
         for &mod_vk in &[VK_LCONTROL, VK_RCONTROL, VK_CONTROL, VK_LMENU, VK_RMENU, VK_MENU] {
             if (GetAsyncKeyState(mod_vk as i32) as u16 & 0x8000) != 0 {
-                inputs.push(vk_input(mod_vk, true));
+                erase_inputs.push(vk_input(mod_vk, true));
             }
         }
     }
 
     for _ in 0..backspace_count {
-        inputs.push(vk_input(VK_BACK, false));
-        inputs.push(vk_input(VK_BACK, true));
+        erase_inputs.push(vk_input(VK_BACK, false));
+        erase_inputs.push(vk_input(VK_BACK, true));
     }
 
+    if !erase_inputs.is_empty() {
+        send_batch(&erase_inputs);
+        if !text.is_empty() || delimiter.is_some() {
+            thread::sleep(Duration::from_millis(4));
+        }
+    }
+
+    let mut type_inputs: Vec<INPUT> = Vec::with_capacity((text.len() + 2) * 2);
     for unit in text.encode_utf16() {
-        inputs.push(unicode_input(unit, false));
-        inputs.push(unicode_input(unit, true));
+        type_inputs.push(unicode_input(unit, false));
+        type_inputs.push(unicode_input(unit, true));
     }
 
     if let Some(d) = delimiter {
         if d == '\r' || d == '\n' {
-            inputs.push(vk_input(0x0D, false));
-            inputs.push(vk_input(0x0D, true));
+            type_inputs.push(vk_input(0x0D, false));
+            type_inputs.push(vk_input(0x0D, true));
         } else if d == '\t' {
-            inputs.push(vk_input(0x09, false));
-            inputs.push(vk_input(0x09, true));
+            type_inputs.push(vk_input(0x09, false));
+            type_inputs.push(vk_input(0x09, true));
         } else {
             let mut tmp = [0u16; 2];
             for unit in d.encode_utf16(&mut tmp).iter().copied() {
-                inputs.push(unicode_input(unit, false));
-                inputs.push(unicode_input(unit, true));
+                type_inputs.push(unicode_input(unit, false));
+                type_inputs.push(unicode_input(unit, true));
             }
         }
     }
 
-    send_batch(&inputs);
+    send_batch(&type_inputs);
 }
 
 /// Synthetically tap `VK_CAPITAL` (tagged with `LAYO_MAGIC`) to turn accidental CapsLock OFF.
