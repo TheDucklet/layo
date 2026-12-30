@@ -1,0 +1,665 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Layo Settings</title>
+<style>
+  :root {
+    --bg: #f6f6f7;
+    --sidebar: #efeff1;
+    --surface: #ffffff;
+    --surface-hover: #f2f2f4;
+    --border: #e2e2e6;
+    --border-strong: #d0d0d6;
+    --text: #141416;
+    --text-muted: #64646c;
+    --accent: #18181b;
+    --accent-fg: #ffffff;
+    --toggle-off: #d4d4da;
+    --toggle-on: #18181b;
+    --badge-bg: #ececf0;
+    --danger: #b91c1c;
+    --radius: 8px;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #141416;
+      --sidebar: #111113;
+      --surface: #1b1b1e;
+      --surface-hover: #232327;
+      --border: #2a2a30;
+      --border-strong: #3a3a42;
+      --text: #f3f3f5;
+      --text-muted: #9898a2;
+      --accent: #f3f3f5;
+      --accent-fg: #141416;
+      --toggle-off: #35353d;
+      --toggle-on: #f3f3f5;
+      --badge-bg: #26262c;
+      --danger: #ef4444;
+    }
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    height: 100%;
+    font-family: "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, "Inter", sans-serif;
+    font-size: 13px;
+    line-height: 1.45;
+    color: var(--text);
+    background: var(--bg);
+    user-select: none;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .app {
+    display: grid;
+    grid-template-columns: 196px 1fr;
+    height: 100vh;
+  }
+
+  /* Sidebar */
+  .sidebar {
+    background: var(--sidebar);
+    border-right: 1px solid var(--border);
+    padding: 18px 10px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 4px 10px 16px;
+  }
+  .brand-mark {
+    width: 22px;
+    height: 22px;
+    border-radius: 5px;
+    background: var(--accent);
+    color: var(--accent-fg);
+    font-weight: 700;
+    font-size: 12px;
+    display: grid;
+    place-items: center;
+    letter-spacing: -0.02em;
+  }
+  .brand-name {
+    font-weight: 600;
+    font-size: 14px;
+    letter-spacing: -0.01em;
+  }
+  .brand-ver {
+    margin-left: auto;
+    font-size: 11px;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .nav-btn {
+    appearance: none;
+    border: none;
+    background: transparent;
+    color: var(--text-muted);
+    text-align: left;
+    padding: 7px 10px;
+    border-radius: 6px;
+    font: inherit;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background 100ms ease, color 100ms ease;
+  }
+  .nav-btn:hover { background: var(--surface-hover); color: var(--text); }
+  .nav-btn.active { background: var(--surface); color: var(--text); box-shadow: 0 0 0 1px var(--border); }
+
+  .sidebar-foot {
+    margin-top: auto;
+    padding: 10px 10px 2px;
+    font-size: 11px;
+    color: var(--text-muted);
+    border-top: 1px solid var(--border);
+  }
+
+  /* Main content */
+  .main {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .content {
+    flex: 1;
+    overflow-y: auto;
+    padding: 24px 28px 28px;
+  }
+  .page { display: none; max-width: 620px; }
+  .page.active { display: block; }
+
+  h1 {
+    font-size: 17px;
+    font-weight: 600;
+    letter-spacing: -0.015em;
+    margin-bottom: 4px;
+  }
+  .subtitle {
+    color: var(--text-muted);
+    font-size: 12.5px;
+    margin-bottom: 18px;
+  }
+
+  .group {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    overflow: hidden;
+    margin-bottom: 16px;
+  }
+  .row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 12px 14px;
+    border-bottom: 1px solid var(--border);
+  }
+  .row:last-child { border-bottom: none; }
+  .row-info { min-width: 0; }
+  .row-title { font-weight: 500; font-size: 13px; }
+  .row-desc { font-size: 11.5px; color: var(--text-muted); margin-top: 1px; }
+
+  /* Controls */
+  .toggle {
+    position: relative;
+    width: 34px;
+    height: 19px;
+    flex-shrink: 0;
+  }
+  .toggle input { opacity: 0; width: 0; height: 0; }
+  .toggle-track {
+    position: absolute;
+    inset: 0;
+    border-radius: 999px;
+    background: var(--toggle-off);
+    cursor: pointer;
+    transition: background 140ms ease;
+  }
+  .toggle-track::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 15px;
+    height: 15px;
+    border-radius: 50%;
+    background: var(--surface);
+    transition: transform 140ms ease;
+  }
+  .toggle input:checked + .toggle-track { background: var(--toggle-on); }
+  .toggle input:checked + .toggle-track::after {
+    transform: translateX(15px);
+    background: var(--accent-fg);
+  }
+
+  select, input[type="text"], input[type="number"] {
+    font: inherit;
+    font-size: 12.5px;
+    color: var(--text);
+    background: var(--bg);
+    border: 1px solid var(--border-strong);
+    border-radius: 6px;
+    padding: 5px 9px;
+    outline: none;
+  }
+  select:focus, input[type="text"]:focus { border-color: var(--text); }
+
+  input[type="range"] {
+    width: 130px;
+    accent-color: var(--text);
+  }
+
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 7px;
+    border-radius: 5px;
+    background: var(--badge-bg);
+    font-size: 11.5px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+  .kbd {
+    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+    font-size: 12px;
+    padding: 3px 8px;
+    border-radius: 5px;
+    background: var(--bg);
+    border: 1px solid var(--border-strong);
+  }
+
+  .btn {
+    appearance: none;
+    font: inherit;
+    font-weight: 500;
+    font-size: 12.5px;
+    padding: 6px 12px;
+    border-radius: 6px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface);
+    color: var(--text);
+    cursor: pointer;
+  }
+  .btn:hover { background: var(--surface-hover); }
+  .btn-primary {
+    background: var(--accent);
+    color: var(--accent-fg);
+    border-color: var(--accent);
+  }
+  .btn-primary:hover { opacity: 0.9; background: var(--accent); }
+  .btn-ghost {
+    border: none;
+    background: transparent;
+    color: var(--text-muted);
+    padding: 4px 7px;
+  }
+  .btn-ghost:hover { color: var(--danger); background: transparent; }
+
+  .inline-form {
+    display: flex;
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+  .inline-form input { flex: 1; }
+
+  .footer {
+    border-top: 1px solid var(--border);
+    background: var(--surface);
+    padding: 11px 28px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .status { font-size: 12px; color: var(--text-muted); }
+
+  .test-output {
+    padding: 12px 14px;
+    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+    font-size: 12.5px;
+    background: var(--bg);
+    border-top: 1px solid var(--border);
+    min-height: 44px;
+    user-select: text;
+  }
+  .empty {
+    padding: 16px;
+    color: var(--text-muted);
+    font-size: 12.5px;
+    text-align: center;
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-mark">L</div>
+      <span class="brand-name">Layo</span>
+      <span class="brand-ver">v0.1</span>
+    </div>
+    <button class="nav-btn active" data-page="general">General</button>
+    <button class="nav-btn" data-page="languages">Languages</button>
+    <button class="nav-btn" data-page="hotkeys">Hotkeys</button>
+    <button class="nav-btn" data-page="apps">App Rules</button>
+    <button class="nav-btn" data-page="exceptions">Exceptions</button>
+    <button class="nav-btn" data-page="testlab">Test Lab</button>
+    <div class="sidebar-foot">100% Offline · Zero Telemetry</div>
+  </aside>
+
+  <main class="main">
+    <div class="content">
+      <!-- GENERAL -->
+      <section class="page active" id="page-general">
+        <h1>General</h1>
+        <p class="subtitle">Core switching behavior, indicator capsule, and safety guards.</p>
+
+        <div class="group">
+          <div class="row">
+            <div class="row-info">
+              <div class="row-title">Enable Layo</div>
+              <div class="row-desc">Monitor keyboard layout in background daemon</div>
+            </div>
+            <label class="toggle"><input type="checkbox" id="enabled" /><span class="toggle-track"></span></label>
+          </div>
+          <div class="row">
+            <div class="row-info">
+              <div class="row-title">Switching Mode</div>
+              <div class="row-desc">Choose automatic replacement, switch-only, or manual hotkey</div>
+            </div>
+            <select id="mode">
+              <option value="auto_fix">Auto-Fix</option>
+              <option value="switch_notify">Switch &amp; Notify</option>
+              <option value="manual_only">Manual Hotkey Only</option>
+            </select>
+          </div>
+          <div class="row">
+            <div class="row-info">
+              <div class="row-title">Show Floating Capsule</div>
+              <div class="row-desc">Briefly display language badge (e.g. EN → RU) above cursor</div>
+            </div>
+            <label class="toggle"><input type="checkbox" id="show_osd" /><span class="toggle-track"></span></label>
+          </div>
+          <div class="row">
+            <div class="row-info">
+              <div class="row-title">Capsule Duration</div>
+              <div class="row-desc">How long the indicator remains visible (<span id="osd_dur_val">850</span> ms)</div>
+            </div>
+            <input type="range" id="osd_duration_ms" min="350" max="2000" step="50" />
+          </div>
+        </div>
+
+        <div class="group">
+          <div class="row">
+            <div class="row-info">
+              <div class="row-title">Pause in Password Fields</div>
+              <div class="row-desc">Automatically bypass secure inputs and wipe buffer</div>
+            </div>
+            <label class="toggle"><input type="checkbox" id="pause_in_passwords" /><span class="toggle-track"></span></label>
+          </div>
+          <div class="row">
+            <div class="row-info">
+              <div class="row-title">Pause in Fullscreen Games</div>
+              <div class="row-desc">Never interfere with WASD or fullscreen Direct3D apps</div>
+            </div>
+            <label class="toggle"><input type="checkbox" id="pause_in_games" /><span class="toggle-track"></span></label>
+          </div>
+          <div class="row">
+            <div class="row-info">
+              <div class="row-title">Learn Exceptions on Undo</div>
+              <div class="row-desc">Add word to local ignore list whenever you press Undo</div>
+            </div>
+            <label class="toggle"><input type="checkbox" id="auto_learn_on_undo" /><span class="toggle-track"></span></label>
+          </div>
+          <div class="row">
+            <div class="row-info">
+              <div class="row-title">Start with OS</div>
+              <div class="row-desc">Launch Layo silently when you sign in</div>
+            </div>
+            <label class="toggle"><input type="checkbox" id="start_with_os" /><span class="toggle-track"></span></label>
+          </div>
+        </div>
+      </section>
+
+      <!-- LANGUAGES -->
+      <section class="page" id="page-languages">
+        <h1>Languages</h1>
+        <p class="subtitle">Layouts detected dynamically from your operating system — no manual mapping needed.</p>
+
+        <div class="group" id="layouts-list"></div>
+
+        <div class="group">
+          <div class="row">
+            <div class="row-info">
+              <div class="row-title">Detection Sensitivity</div>
+              <div class="row-desc">Lower reduces false positives; higher switches shorter words (<span id="sens_val">1.00</span>)</div>
+            </div>
+            <input type="range" id="sensitivity" min="0.5" max="1.5" step="0.05" />
+          </div>
+        </div>
+      </section>
+
+      <!-- HOTKEYS -->
+      <section class="page" id="page-hotkeys">
+        <h1>Hotkeys</h1>
+        <p class="subtitle">Keyboard shortcuts for manual conversion, instant undo, and pausing.</p>
+
+        <div class="group">
+          <div class="row">
+            <div class="row-info">
+              <div class="row-title">Convert Last Word / Selection</div>
+              <div class="row-desc">Converts highlighted phrase or the most recently typed word</div>
+            </div>
+            <input type="text" id="hotkey_convert" style="width: 130px; text-align: center;" />
+          </div>
+          <div class="row">
+            <div class="row-info">
+              <div class="row-title">Undo Last Switch</div>
+              <div class="row-desc">Press immediately after an auto-switch to revert &amp; ignore word</div>
+            </div>
+            <input type="text" id="hotkey_undo" style="width: 130px; text-align: center;" />
+          </div>
+          <div class="row">
+            <div class="row-info">
+              <div class="row-title">Toggle Pause / Active</div>
+              <div class="row-desc">Temporarily suspend automatic switching globally</div>
+            </div>
+            <input type="text" id="hotkey_pause" style="width: 130px; text-align: center;" />
+          </div>
+        </div>
+      </section>
+
+      <!-- APP RULES -->
+      <section class="page" id="page-apps">
+        <h1>App Rules</h1>
+        <p class="subtitle">Override switching behavior for specific applications (e.g. terminals and IDEs).</p>
+
+        <div class="inline-form">
+          <input type="text" id="new-app-name" placeholder="Process name (e.g. Discord.exe)" />
+          <select id="new-app-mode">
+            <option value="manual_only">Manual Only</option>
+            <option value="auto_fix">Auto-Fix</option>
+            <option value="switch_notify">Switch &amp; Notify</option>
+            <option value="disabled">Disabled</option>
+          </select>
+          <button class="btn" id="btn-add-app">Add</button>
+        </div>
+
+        <div class="group" id="app-rules-list"></div>
+      </section>
+
+      <!-- EXCEPTIONS -->
+      <section class="page" id="page-exceptions">
+        <h1>Exceptions</h1>
+        <p class="subtitle">Words stored locally in ignore.txt that Layo will never auto-switch.</p>
+
+        <div class="inline-form">
+          <input type="text" id="new-ignore-word" placeholder="Add word to ignore (e.g. kek, git)" />
+          <button class="btn" id="btn-add-ignore">Add</button>
+        </div>
+
+        <div class="group" id="ignore-list"></div>
+      </section>
+
+      <!-- TEST LAB -->
+      <section class="page" id="page-testlab">
+        <h1>Test Lab</h1>
+        <p class="subtitle">Verify detection against your live OS keyboard layouts and loaded language models.</p>
+
+        <div class="group">
+          <div class="row">
+            <input type="text" id="test-input" placeholder="Type a mistyped word, e.g. ghbdtn, k.,k., руддщ" style="flex:1;" />
+            <button class="btn btn-primary" id="btn-run-test">Check</button>
+          </div>
+          <div class="test-output" id="test-output">Enter a word above and click Check.</div>
+        </div>
+      </section>
+    </div>
+
+    <footer class="footer">
+      <span class="status" id="status-text">Ready</span>
+      <div style="display:flex; gap:8px;">
+        <button class="btn btn-primary" id="btn-save">Save &amp; Apply</button>
+      </div>
+    </footer>
+  </main>
+</div>
+
+<script>
+  let state = {
+    config: {},
+    layouts: [],
+    ignore_words: []
+  };
+
+  // Sidebar navigation
+  document.querySelectorAll('.nav-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
+      document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
+      btn.classList.add('active');
+      document.getElementById('page-' + btn.dataset.page).classList.add('active');
+    });
+  });
+
+  function hydrate(initial) {
+    state = initial;
+    const c = state.config;
+    document.getElementById('enabled').checked = !!c.enabled;
+    document.getElementById('mode').value = c.mode || 'auto_fix';
+    document.getElementById('show_osd').checked = !!c.show_osd;
+    document.getElementById('osd_duration_ms').value = c.osd_duration_ms || 850;
+    document.getElementById('osd_dur_val').textContent = c.osd_duration_ms || 850;
+    document.getElementById('pause_in_passwords').checked = !!c.pause_in_passwords;
+    document.getElementById('pause_in_games').checked = !!c.pause_in_games;
+    document.getElementById('auto_learn_on_undo').checked = !!c.auto_learn_on_undo;
+    document.getElementById('start_with_os').checked = !!c.start_with_os;
+    document.getElementById('sensitivity').value = c.sensitivity || 1.0;
+    document.getElementById('sens_val').textContent = Number(c.sensitivity || 1.0).toFixed(2);
+    document.getElementById('hotkey_convert').value = c.hotkey_convert || 'Pause';
+    document.getElementById('hotkey_undo').value = c.hotkey_undo || 'Esc';
+    document.getElementById('hotkey_pause').value = c.hotkey_pause || 'Ctrl+Alt+P';
+    renderLayouts();
+    renderAppRules();
+    renderIgnores();
+  }
+
+  function renderLayouts() {
+    const el = document.getElementById('layouts-list');
+    if (!state.layouts.length) {
+      el.innerHTML = '<div class="empty">No OS layouts detected.</div>';
+      return;
+    }
+    el.innerHTML = state.layouts.map(l => `
+      <div class="row">
+        <div class="row-info">
+          <div class="row-title">${escapeHtml(l.badge)} · ${escapeHtml(l.lang)}</div>
+          <div class="row-desc">Script: ${escapeHtml(l.script)}${l.rtl ? ' · RTL' : ''}</div>
+        </div>
+        <span class="pill">${l.has_pack ? 'Pack Ready' : 'Keymap Only'}</span>
+      </div>
+    `).join('');
+  }
+
+  function renderAppRules() {
+    const el = document.getElementById('app-rules-list');
+    const rules = state.config.app_rules || [];
+    if (!rules.length) {
+      el.innerHTML = '<div class="empty">No per-app rules configured.</div>';
+      return;
+    }
+    el.innerHTML = rules.map((r, i) => `
+      <div class="row">
+        <div class="row-title">${escapeHtml(r.process_name)}</div>
+        <div style="display:flex; gap:8px; align-items:center;">
+          <select onchange="state.config.app_rules[${i}].mode = this.value">
+            <option value="manual_only" ${r.mode==='manual_only'?'selected':''}>Manual Only</option>
+            <option value="auto_fix" ${r.mode==='auto_fix'?'selected':''}>Auto-Fix</option>
+            <option value="switch_notify" ${r.mode==='switch_notify'?'selected':''}>Switch &amp; Notify</option>
+            <option value="disabled" ${r.mode==='disabled'?'selected':''}>Disabled</option>
+          </select>
+          <button class="btn btn-ghost" onclick="removeAppRule(${i})">Remove</button>
+        </div>
+      </div>
+    `).join('');
+  }
+
+  function removeAppRule(idx) {
+    state.config.app_rules.splice(idx, 1);
+    renderAppRules();
+  }
+
+  function renderIgnores() {
+    const el = document.getElementById('ignore-list');
+    if (!state.ignore_words.length) {
+      el.innerHTML = '<div class="empty">No ignored words yet. Undo an auto-switch to learn automatically.</div>';
+      return;
+    }
+    el.innerHTML = state.ignore_words.map((w, i) => `
+      <div class="row">
+        <span class="kbd">${escapeHtml(w)}</span>
+        <button class="btn btn-ghost" onclick="removeIgnore(${i})">Remove</button>
+      </div>
+    `).join('');
+  }
+
+  function removeIgnore(idx) {
+    state.ignore_words.splice(idx, 1);
+    renderIgnores();
+  }
+
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+  }
+
+  document.getElementById('osd_duration_ms').addEventListener('input', e => {
+    document.getElementById('osd_dur_val').textContent = e.target.value;
+  });
+  document.getElementById('sensitivity').addEventListener('input', e => {
+    document.getElementById('sens_val').textContent = Number(e.target.value).toFixed(2);
+  });
+
+  document.getElementById('btn-add-app').addEventListener('click', () => {
+    const name = document.getElementById('new-app-name').value.trim();
+    const mode = document.getElementById('new-app-mode').value;
+    if (!name) return;
+    state.config.app_rules.push({ process_name: name, mode });
+    document.getElementById('new-app-name').value = '';
+    renderAppRules();
+  });
+
+  document.getElementById('btn-add-ignore').addEventListener('click', () => {
+    const w = document.getElementById('new-ignore-word').value.trim().toLowerCase();
+    if (!w) return;
+    if (!state.ignore_words.includes(w)) state.ignore_words.push(w);
+    document.getElementById('new-ignore-word').value = '';
+    renderIgnores();
+  });
+
+  document.getElementById('btn-save').addEventListener('click', () => {
+    state.config.enabled = document.getElementById('enabled').checked;
+    state.config.mode = document.getElementById('mode').value;
+    state.config.show_osd = document.getElementById('show_osd').checked;
+    state.config.osd_duration_ms = Number(document.getElementById('osd_duration_ms').value);
+    state.config.pause_in_passwords = document.getElementById('pause_in_passwords').checked;
+    state.config.pause_in_games = document.getElementById('pause_in_games').checked;
+    state.config.auto_learn_on_undo = document.getElementById('auto_learn_on_undo').checked;
+    state.config.start_with_os = document.getElementById('start_with_os').checked;
+    state.config.sensitivity = Number(document.getElementById('sensitivity').value);
+    state.config.hotkey_convert = document.getElementById('hotkey_convert').value.trim() || 'Pause';
+    state.config.hotkey_undo = document.getElementById('hotkey_undo').value.trim() || 'Esc';
+    state.config.hotkey_pause = document.getElementById('hotkey_pause').value.trim() || 'Ctrl+Alt+P';
+
+    window.ipc.postMessage('SAVE:' + JSON.stringify({
+      config: state.config,
+      ignore_words: state.ignore_words
+    }));
+    document.getElementById('status-text').textContent = 'Saved and applied to daemon.';
+  });
+
+  document.getElementById('btn-run-test').addEventListener('click', () => {
+    const word = document.getElementById('test-input').value.trim();
+    if (!word) return;
+    window.ipc.postMessage('TEST:' + word);
+  });
+  document.getElementById('test-input').addEventListener('keydown', e => {
+    if (e.key === 'Enter') document.getElementById('btn-run-test').click();
+  });
+
+  window.__onTestResult = function(msg) {
+    document.getElementById('test-output').textContent = msg;
+  };
+  window.__hydrate = hydrate;
+  window.ipc.postMessage('INIT');
+</script>
+</body>
+</html>

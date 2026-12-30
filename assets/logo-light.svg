@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 56" width="220" height="56" role="img" aria-label="Layo">
+  <rect x="4" y="8" width="40" height="40" rx="9" fill="#141416"/>
+  <path d="M17 18v20h15v-4.2H21.5V18H17z" fill="#ffffff"/>
+  <circle cx="34.5" cy="18.5" r="2.8" fill="#a1a1aa"/>
+  <text x="58" y="37" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="28" font-weight="700" letter-spacing="-0.03em" fill="#141416">Layo</text>
+</svg>

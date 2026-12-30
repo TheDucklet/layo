@@ -1,0 +1,112 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+use layo_core::config::Config;
+use layo_core::detector::{detect_wrong_layout, DetectionResult};
+use layo_core::packs::registry_all;
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+
+    if args.iter().any(|a| a == "--version" || a == "-V") {
+        println!("layo {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
+
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        println!(
+            "Layo {} — Ultra-lightweight, privacy-first keyboard layout switcher\n\n\
+             USAGE:\n  \
+               layo                  Start background daemon with system tray\n  \
+               layo --headless       Start background daemon without tray icon\n  \
+               layo --settings       Open on-demand Settings window (exits on close)\n  \
+               layo --layouts        Print detected OS keyboard layouts\n  \
+               layo --check-word <w> Test wrong-layout detection on a word\n  \
+               layo --version        Print version",
+            env!("CARGO_PKG_VERSION")
+        );
+        return;
+    }
+
+    if args.iter().any(|a| a == "--layouts") {
+        let table = layo_platform::query_installed_layouts();
+        println!("Detected {} OS keyboard layout(s):", table.layouts.len());
+        for l in &table.layouts {
+            println!(
+                "  - [{}] lang={} script={:?} rtl={} id=0x{:X}",
+                l.badge, l.lang_code, l.script, l.is_rtl, l.id
+            );
+        }
+        return;
+    }
+
+    if let Some(pos) = args.iter().position(|a| a == "--check-word") {
+        if let Some(word) = args.get(pos + 1) {
+            let table = layo_platform::query_installed_layouts();
+            let models = registry_all();
+            if let Some(src) = table
+                .layouts
+                .iter()
+                .max_by_key(|l| l.text_to_keys(word).iter().flatten().count())
+            {
+                let keys: Vec<_> = src.text_to_keys(word).into_iter().flatten().collect();
+                let res = detect_wrong_layout(&keys, src.id, &table, &models, 1.0);
+                match res {
+                    DetectionResult::KeepCurrent => {
+                        println!("\"{}\" -> Keep current [{}]", word, src.badge);
+                    }
+                    DetectionResult::SwitchLayout {
+                        target_badge,
+                        replacement,
+                        trailing_suffix,
+                        confidence,
+                        ..
+                    } => {
+                        println!(
+                            "\"{}\" -> \"{}\" [{} -> {}, confidence={:.1}]",
+                            word,
+                            format!("{}{}", replacement, trailing_suffix),
+                            src.badge,
+                            target_badge,
+                            confidence
+                        );
+                    }
+                    DetectionResult::ImeHandoff {
+                        target_badge,
+                        latin_keys,
+                        ..
+                    } => {
+                        println!(
+                            "\"{}\" -> IME handoff \"{}\" [{} -> {}]",
+                            word, latin_keys, src.badge, target_badge
+                        );
+                    }
+                }
+            }
+        }
+        return;
+    }
+
+    if args.iter().any(|a| a == "--settings") {
+        #[cfg(feature = "settings-ui")]
+        {
+            let cfg_path = Config::config_path();
+            let cfg = Config::load_from_path(&cfg_path);
+            let layouts = layo_platform::query_installed_layouts();
+            if let Err(e) = layo_settings_ui::run_settings_window(cfg, layouts, || {
+                layo_platform::signal_config_reload();
+            }) {
+                eprintln!("Settings UI error: {}", e);
+            }
+        }
+        #[cfg(not(feature = "settings-ui"))]
+        {
+            eprintln!("Built without `settings-ui` feature.");
+        }
+        return;
+    }
+
+    let headless = args.iter().any(|a| a == "--headless");
+    if let Err(e) = layo_platform::run_daemon(headless) {
+        eprintln!("Layo daemon exited: {}", e);
+    }
+}

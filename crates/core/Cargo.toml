@@ -1,0 +1,9 @@
+[package]
+name = "layo-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Platform-independent keyboard layout detection and switching engine for Layo"
+
+[dependencies]
+# Intentionally zero external dependencies: minimal binary size, zero network code, instant compile.

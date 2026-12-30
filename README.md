@@ -1,0 +1,134 @@
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="assets/logo-light.svg" />
+  <img alt="Layo" src="assets/logo-light.svg" width="210" />
+</picture>
+
+<p><strong>Ultra-lightweight, privacy-first, cross-platform automatic keyboard layout switcher.</strong></p>
+
+<p>
+  <strong>🇬🇧 English</strong> &nbsp;·&nbsp; <a href="README.ru.md">🇷🇺 Русский</a>
+</p>
+
+<p>
+  <a href="https://github.com/TheDucklet/layo/actions/workflows/ci.yml"><img src="https://github.com/TheDucklet/layo/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/TheDucklet/layo/releases"><img src="https://img.shields.io/github/v/release/TheDucklet/layo?display_name=tag&color=18181b" alt="Release" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-18181b.svg" alt="MIT License" /></a>
+  <img src="https://img.shields.io/badge/RAM-~1.5%20MB-18181b.svg" alt="RAM ~1.5 MB" />
+  <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-18181b.svg" alt="Platforms" />
+</p>
+
+<br />
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/demo-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="assets/demo-light.svg" />
+  <img alt="Layo Demo" src="assets/demo-light.svg" width="700" />
+</picture>
+
+</div>
+
+---
+
+## Why Layo?
+
+Forgot to switch your keyboard layout and typed `ghbdtn` instead of `привет`, `sghl` instead of `سلام`, or `dkssud` instead of `안녕`?
+
+**Layo** catches mistyped layouts in **< 0.1 ms**, switches your OS layout, replaces the word atomically, and flashes a subtle non-intrusive **`EN → RU`** capsule right above your cursor — without bloatware, telemetry, installers bundling unrelated apps, or 50 MB runtimes.
+
+- **~1.5 MB RAM** in active background mode (~530 KB standalone daemon binary, **0% CPU** at idle).
+- **Zero dependencies for end users** — download a single native executable and run. No Rust, .NET, Python, or VC++ Redistributable required.
+- **Dynamic OS Layout Support** — reads physical keymaps directly from your OS (`ToUnicodeEx`, `UCKeyTranslate`, `XKB`). Works out of the box with **25+ built-in language models** (Latin, Cyrillic, Arabic/Hebrew/Persian RTL, Greek, Armenian, Georgian, Thai, **Korean Hangul 2-bulsik** syllable composition, and **Chinese Pinyin / Japanese Romaji** native IME handoff).
+- **Zero-Blocker UX:**
+  - **Auto-Fix + One-Key Undo:** Press `Esc` right after an auto-switch to revert the word and automatically add it to your local `ignore.txt`.
+  - **Switch & Notify Mode:** Prefer not to alter typed text? Switch layout for the next word with only the subtle floating capsule.
+  - **Manual Hotkey (`Pause`):** Convert the last word or any highlighted phrase on demand.
+  - **Smart Context Guards:** Automatically pauses in password fields, fullscreen games, and developer apps (`Code.exe`, `WindowsTerminal.exe`, `cmd.exe` default to Manual Only).
+- **Isolated On-Demand Settings UI:** The background daemon loads zero GUI frameworks. Clicking **Settings...** in the tray launches a separate short-lived process (`layo --settings`) that exits completely when closed.
+
+---
+
+## Comparison
+
+| Feature | **Layo** | Punto Switcher | Mahou | XNeur |
+| :--- | :---: | :---: | :---: | :---: |
+| **Open Source (MIT)** | ✅ | ❌ | ✅ | ✅ |
+| **Zero Telemetry / 100% Offline** | ✅ | ❌ | ✅ | ✅ |
+| **No Bundled Bloatware** | ✅ | ❌ | ✅ | ✅ |
+| **Background RAM** | **~1.5 MB** | ~25–60 MB | ~25–50 MB | ~15–30 MB |
+| **Cross-Platform (Win / macOS / Linux)** | ✅ | Win / macOS | Windows only | Linux X11 only |
+| **25+ Languages (incl. RTL, Hangul, CJK)** | ✅ | Limited | Manual | Limited |
+| **Floating Cursor Capsule (`EN → RU`)** | ✅ | ❌ | ❌ | ❌ |
+
+---
+
+## Installation
+
+### Download Pre-built Binaries (No Rust Required)
+
+Grab the latest standalone binary for your OS from [**GitHub Releases**](https://github.com/TheDucklet/layo/releases):
+
+- **Windows (`x86_64`):** Download `layo-windows-x86_64.exe` and double-click — it sits quietly in your system tray.
+- **macOS (`arm64` / `x86_64`):** Download `layo-macos-arm64` (Apple Silicon) or `layo-macos-x86_64`, grant Accessibility permission once, and run.
+- **Linux (`x86_64`):** Download `layo-linux-x86_64` (`chmod +x layo-linux-x86_64 && ./layo-linux-x86_64`).
+
+### CLI Flags
+
+```bash
+layo                   # Start background daemon with system tray
+layo --headless        # Start background daemon without tray icon
+layo --settings        # Open on-demand Settings window (exits on close)
+layo --layouts         # Inspect detected OS keyboard layouts
+layo --check-word TEXT # Test detection on a word using live OS layouts
+```
+
+---
+
+## Security & Privacy ("Is this a keylogger?")
+
+Any software that observes keyboard events deserves strict scrutiny. Layo is engineered to be **provably safe**:
+
+1. **Zero Network Code:** `layo-core` has **zero** external dependencies, and neither the core nor the daemon links any HTTP/TCP/UDP crate. Verify directly in [`Cargo.toml`](Cargo.toml).
+2. **Zero Disk Persistence of Keystrokes:** Typed physical keys live only in a fixed 64-slot stack buffer (`[KeyStroke; 64]`) and are overwritten via volatile memory writes (`crates/core/src/wipe.rs`) on every word boundary, mouse click, window switch, or password field.
+3. **Password Field Protection:** Automatically detects secure inputs (`ES_PASSWORD` on Windows, `IsSecureEventInputEnabled()` on macOS) and immediately wipes the buffer.
+4. **Reproducible CI Releases:** Every release binary is compiled directly from public source on GitHub Actions with `SHA256SUMS.txt`.
+
+---
+
+## Architecture
+
+```text
+crates/
+├── core/         # Platform-independent engine (0 deps): KeyBuffer, LayoutTable, LYO1 N-grams, Hangul, CJK FSM
+├── platform/     # OS backends: Windows (Win32 hooks/OSD/tray), macOS (CGEventTap/TIS), Linux (X11/Wayland)
+├── settings-ui/  # Isolated on-demand Settings window (runs only on --settings, 0 daemon RAM)
+└── app/          # Thin binary entrypoint
+tools/
+└── build_lang_packs.py  # Offline compiler generating 25 compact binary .lang models (~65 KB total)
+```
+
+---
+
+## Building from Source (Developers)
+
+```bash
+git clone https://github.com/TheDucklet/layo.git
+cd layo
+
+# Run unit tests (EN/RU/DE/AR/HE/KO/CJK + anti-false-positive & safety checks)
+cargo test -p layo-core
+
+# Build minimal standalone daemon (~530 KB on Windows)
+cargo build --release -p layo --no-default-features
+
+# Build full binary with on-demand Settings UI
+cargo build --release -p layo
+```
+
+---
+
+## License
+
+MIT © [Nikita (TheDucklet)](https://github.com/TheDucklet)

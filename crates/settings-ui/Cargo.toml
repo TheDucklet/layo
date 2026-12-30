@@ -1,0 +1,11 @@
+[package]
+name = "layo-settings-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "On-demand native Settings UI process for Layo (zero daemon RAM overhead)"
+
+[dependencies]
+layo-core = { path = "../core" }
+tao = "0.30"
+wry = "0.47"

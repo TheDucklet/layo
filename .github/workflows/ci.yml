@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test-and-build:
+    name: Build & Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Linux GTK/WebKitGTK deps (for settings-ui)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev
+
+      - name: Verify language pack compiler
+        run: python3 tools/build_lang_packs.py || python tools/build_lang_packs.py
+
+      - name: Run core unit tests
+        run: cargo test -p layo-core
+
+      - name: Build minimal headless daemon (release)
+        run: cargo build --release -p layo --no-default-features
+
+      - name: Build full binary with Settings UI (release)
+        run: cargo build --release -p layo

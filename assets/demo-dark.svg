@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 180" width="720" height="180" role="img" aria-label="Layo live wrong-layout correction demo">
+  <style>
+    .bg { fill: #141416; stroke: #2a2a30; stroke-width: 1; }
+    .box { fill: #1b1b1e; stroke: #32323a; stroke-width: 1; }
+    .pill { fill: #f4f4f6; }
+    .pill-txt { fill: #141416; font: 600 12px -apple-system, 'Segoe UI', sans-serif; }
+    .mono { font: 500 22px ui-monospace, 'Cascadia Mono', Consolas, monospace; fill: #f4f4f6; }
+    .muted { font: 500 12px -apple-system, 'Segoe UI', sans-serif; fill: #9898a2; }
+    .wrong { fill: #71717a; text-decoration: line-through; }
+    .ok { fill: #f4f4f6; font-weight: 600; }
+    @keyframes cycle1 { 0%, 24% { opacity: 1; } 25%, 100% { opacity: 0; } }
+    @keyframes cycle2 { 0%, 24% { opacity: 0; } 25%, 49% { opacity: 1; } 50%, 100% { opacity: 0; } }
+    @keyframes cycle3 { 0%, 49% { opacity: 0; } 50%, 74% { opacity: 1; } 75%, 100% { opacity: 0; } }
+    @keyframes cycle4 { 0%, 74% { opacity: 0; } 75%, 100% { opacity: 1; } }
+    .s1 { animation: cycle1 10s infinite; }
+    .s2 { animation: cycle2 10s infinite; }
+    .s3 { animation: cycle3 10s infinite; }
+    .s4 { animation: cycle4 10s infinite; }
+  </style>
+  <rect x="1" y="1" width="718" height="178" rx="12" class="bg"/>
+  <text x="28" y="34" class="muted">Layo Background Daemon · 1.5 MB RAM · 0% Idle CPU · 100% Offline</text>
+  <rect x="28" y="54" width="664" height="96" rx="10" class="box"/>
+
+  <g class="s1">
+    <rect x="572" y="68" width="96" height="26" rx="13" class="pill"/>
+    <text x="620" y="85" text-anchor="middle" class="pill-txt">EN → RU</text>
+    <text x="52" y="112" class="mono"><tspan class="wrong">ghbdtn</tspan><tspan dx="16" class="muted">→</tspan><tspan dx="16" class="ok">привет</tspan></text>
+    <text x="52" y="136" class="muted">Wrong layout fixed on Space · Esc to undo &amp; ignore</text>
+  </g>
+  <g class="s2">
+    <rect x="572" y="68" width="96" height="26" rx="13" class="pill"/>
+    <text x="620" y="85" text-anchor="middle" class="pill-txt">EN → AR</text>
+    <text x="52" y="112" class="mono"><tspan class="wrong">sghl</tspan><tspan dx="16" class="muted">→</tspan><tspan dx="16" class="ok">سلام</tspan></text>
+    <text x="52" y="136" class="muted">RTL Arabic &amp; Hebrew positional keymap + ligature tracking</text>
+  </g>
+  <g class="s3">
+    <rect x="572" y="68" width="96" height="26" rx="13" class="pill"/>
+    <text x="620" y="85" text-anchor="middle" class="pill-txt">EN → KO</text>
+    <text x="52" y="112" class="mono"><tspan class="wrong">dkssud</tspan><tspan dx="16" class="muted">→</tspan><tspan dx="16" class="ok">안녕</tspan></text>
+    <text x="52" y="136" class="muted">Built-in Unicode Hangul 2-bulsik syllable composition</text>
+  </g>
+  <g class="s4">
+    <rect x="572" y="68" width="96" height="26" rx="13" class="pill"/>
+    <text x="620" y="85" text-anchor="middle" class="pill-txt">EN → RU</text>
+    <text x="52" y="112" class="mono"><tspan class="wrong">k.,k.</tspan><tspan dx="16" class="muted">→</tspan><tspan dx="16" class="ok">люблю</tspan></text>
+    <text x="52" y="136" class="muted">Handles letters mapped on punctuation keys (; ' , . [ ])</text>
+  </g>
+</svg>

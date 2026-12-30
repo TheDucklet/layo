@@ -1,0 +1,16 @@
+[package]
+name = "layo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Ultra-lightweight, privacy-first, cross-platform automatic keyboard layout switcher"
+
+[features]
+default = ["settings-ui"]
+settings-ui = ["dep:layo-settings-ui"]
+
+[dependencies]
+layo-core = { path = "../core" }
+layo-platform = { path = "../platform" }
+layo-settings-ui = { path = "../settings-ui", optional = true }
