@@ -1,19 +1,33 @@
-//! Core platform-independent state machine for Layo v0.3.
+//! Core platform-independent state machine for Layo v0.4.
 //! Handles:
-//! - Wrong-layout detection across installed OS layouts
-//! - Mid-word / suffix edit protection (arrows, Backspace into prev word, mouse click into word!)
+//! - Wrong-layout detection across installed OS layouts (including URLs/domains like `ццц.нфтвуч.кг` -> `www.yandex.ru`)
+//! - User-defined text abbreviations / snippets (`мирэа` -> `ФГБОУ ВО «РТУ МИРЭА»`) with Ctrl+Z Undo
+//! - Auto-capitalize first letter after sentence-ending `. ` / `! ` / `? ` (skipping abbreviations & URLs)
+//! - Convert entire mistyped last line (`Shift+Pause`) and cycle selected text case (`Ctrl+Shift+U`)
+//! - Mid-word / suffix edit protection (arrows, Backspace into prev word, mouse click into word)
 //! - Retroactive 1-letter / short-word merge (`z ghbdtn` -> `я привет`, `f rfr` -> `а как`)
-//! - Punctuation-as-delimiter (`ghbdtn!` -> `привет!`, `(ghbdtn)` -> `(привет)`)
-//! - Hardware-verified accidental CapsLock fix (`пРИВЕТ` -> `Привет`, 100% immune to `iPHONE`!)
+//! - Punctuation-as-delimiter (`ghbdtn!` -> `привет!`, `(ghbdtn)` -> `(привет)`, `cjukfcty&` -> `согласен?`)
+//! - Hardware-verified accidental CapsLock fix (`пРИВЕТ` -> `Привет`, 100% immune to `iPHONE`)
 //! - WASD / key-hold repeat guard (3+ identical consecutive keys clears buffer)
-//! - Opt-in typo correction (`првиет` -> `привет`) and mandatory auto-hyphen (`где то` -> `где-то`)
+//! - Opt-in typo correction (`првиет` -> `привет`) and mandatory auto-hyphen (`где то` / `чтото` -> `где-то` / `что-то`)
 //! - Atomic Undo (`Ctrl+Z` / `Cmd+Z` / `Esc`) with local auto-learning & zero-disk session stats
 
 use crate::buffer::{KeyBuffer, KeyStroke};
-use crate::config::Config;
-use crate::detector::{detect_wrong_layout, hyphen, typo, DetectionResult, ModelRegistry};
-use crate::keymap::{LayoutId, LayoutTable};
+use crate::config::{Config, IndicatorStyle};
+use crate::detector::{detect_wrong_layout, filter, hyphen, typo, DetectionResult, ModelRegistry};
+use crate::keymap::{LayoutId, LayoutTable, ScriptFamily};
 use crate::rules::{RuleStore, SwitchMode, UndoRecord};
+
+/// Semantic feedback category for 1–2px screen-edge glow color & synthesized sound chime.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FeedbackKind {
+    /// Keyboard layout was switched (`EN→RU`, URL switch, manual convert) — Green edge flash + rising chime.
+    LayoutSwitch,
+    /// Last action was undone (`Ctrl+Z` / `Esc`) — Red edge flash + falling chime.
+    Undo,
+    /// Snippet expansion, auto-capitalize, typo fix, auto-hyphen, or CapsLock fix — Crisp white edge flash + subtle tick.
+    Fix,
+}
 
 /// High-level input event fed into `Engine` by the OS hook layer.
 #[derive(Clone, Debug)]
@@ -46,6 +60,13 @@ pub enum InputEvent {
         current_layout: LayoutId,
         timestamp_ms: u64,
     },
+    /// Convert the entire mistyped last line (up to 8 recent space-separated words) without selecting!
+    ConvertLinePressed {
+        current_layout: LayoutId,
+        timestamp_ms: u64,
+    },
+    /// Cycle case of selected text (`привет` -> `ПРИВЕТ` -> `Привет`).
+    ConvertCasePressed,
     /// Full context reset (window switch, Ctrl+C/V, etc.).
     ResetContext,
 }
@@ -61,6 +82,7 @@ pub enum EngineAction {
         delimiter: Option<char>,
         from_badge: String,
         to_badge: String,
+        feedback: FeedbackKind,
         show_osd: bool,
     },
     /// Hardware-verified accidental CapsLock fix (`пРИВЕТ` -> `Привет`) + turn CapsLock OFF.
@@ -95,6 +117,7 @@ pub enum EngineAction {
         show_osd: bool,
     },
     ConvertSelection,
+    ConvertSelectionCase,
 }
 
 #[derive(Clone, Debug)]
@@ -114,6 +137,12 @@ pub struct Engine<'a> {
     pub fixed_count: u32,
     buffer: KeyBuffer,
     pending_prev_word: Option<PrevWord>,
+    /// Recent space-separated words on the current line (max 8) for Convert-Last-Line (`Shift+Pause`).
+    line_words: Vec<PrevWord>,
+    /// Armed immediately after sentence-ending punctuation (`!`, `?`, `.`) awaiting a trailing Space.
+    armed_punct_awaiting_space: bool,
+    /// Armed after `. ` / `! ` / `? ` so the next word's first letter is auto-capitalized.
+    expect_sentence_cap: bool,
     /// True after arrows or backspacing into a prior word -> never auto-switch this fragment until Space/Enter.
     suppress_until_delimiter: bool,
     /// True after a mouse click -> guard against switching word suffixes (`ин`, `ая`, `ость`, `ing`).
@@ -138,6 +167,9 @@ impl<'a> Engine<'a> {
             fixed_count: 0,
             buffer: KeyBuffer::new(),
             pending_prev_word: None,
+            line_words: Vec::with_capacity(8),
+            armed_punct_awaiting_space: false,
+            expect_sentence_cap: false,
             suppress_until_delimiter: false,
             cursor_may_be_mid_word: false,
             last_scancode: 0,
@@ -158,6 +190,7 @@ impl<'a> Engine<'a> {
         self.models = models;
         self.buffer.clear();
         self.pending_prev_word = None;
+        self.line_words.clear();
     }
 
     pub fn has_pending_undo(&self, timestamp_ms: u64) -> bool {
@@ -170,11 +203,40 @@ impl<'a> Engine<'a> {
         }
     }
 
+    #[inline]
+    fn visual_enabled(&self) -> bool {
+        self.config.indicator_style != IndicatorStyle::None && self.config.show_osd
+    }
+
+    fn push_line_word(&mut self, word: PrevWord) {
+        if self.line_words.len() >= 8 {
+            self.line_words.remove(0);
+        }
+        self.line_words.push(word);
+    }
+
+    fn update_sentence_cap_after_token(&mut self, final_token: &str, delim: char) {
+        if delim == ' ' {
+            self.armed_punct_awaiting_space = false;
+            self.expect_sentence_cap = should_capitalize_after_sentence_end(final_token);
+        } else if matches!(delim, '!' | '?' | '.') {
+            self.armed_punct_awaiting_space =
+                delim != '.' || should_capitalize_after_sentence_end(&format!("{}.", final_token));
+            self.expect_sentence_cap = false;
+        } else {
+            self.armed_punct_awaiting_space = false;
+            self.expect_sentence_cap = false;
+        }
+    }
+
     pub fn process_event(&mut self, event: InputEvent) -> EngineAction {
         match event {
             InputEvent::ResetContext => {
                 self.buffer.clear();
                 self.pending_prev_word = None;
+                self.line_words.clear();
+                self.armed_punct_awaiting_space = false;
+                self.expect_sentence_cap = false;
                 self.suppress_until_delimiter = false;
                 self.cursor_may_be_mid_word = false;
                 self.last_scancode = 0;
@@ -186,6 +248,9 @@ impl<'a> Engine<'a> {
                 // User moved caret with Left/Right/Home/End -> likely editing middle/end of a word!
                 self.buffer.clear();
                 self.pending_prev_word = None;
+                self.line_words.clear();
+                self.armed_punct_awaiting_space = false;
+                self.expect_sentence_cap = false;
                 self.suppress_until_delimiter = true;
                 self.cursor_may_be_mid_word = true;
                 self.repeat_streak = 0;
@@ -196,6 +261,9 @@ impl<'a> Engine<'a> {
                 // User clicked somewhere -> could be an empty chat box OR the end of an existing word!
                 self.buffer.clear();
                 self.pending_prev_word = None;
+                self.line_words.clear();
+                self.armed_punct_awaiting_space = false;
+                self.expect_sentence_cap = false;
                 self.suppress_until_delimiter = false;
                 self.cursor_may_be_mid_word = true;
                 self.repeat_streak = 0;
@@ -208,6 +276,9 @@ impl<'a> Engine<'a> {
                     // User backspaced past the start of the current word (back into the previous word!)
                     // Never auto-switch whatever ending they type next until Space/Enter!
                     self.pending_prev_word = None;
+                    self.line_words.clear();
+                    self.armed_punct_awaiting_space = false;
+                    self.expect_sentence_cap = false;
                     self.suppress_until_delimiter = true;
                     self.cursor_may_be_mid_word = true;
                 }
@@ -220,6 +291,19 @@ impl<'a> Engine<'a> {
                 current_layout,
                 timestamp_ms,
             } => self.handle_manual_convert(current_layout, timestamp_ms),
+
+            InputEvent::ConvertLinePressed {
+                current_layout,
+                timestamp_ms,
+            } => self.handle_convert_line(current_layout, timestamp_ms),
+
+            InputEvent::ConvertCasePressed => {
+                if self.config.enabled {
+                    EngineAction::ConvertSelectionCase
+                } else {
+                    EngineAction::None
+                }
+            }
 
             InputEvent::KeyDown {
                 key,
@@ -235,6 +319,9 @@ impl<'a> Engine<'a> {
                 {
                     self.buffer.clear();
                     self.pending_prev_word = None;
+                    self.line_words.clear();
+                    self.armed_punct_awaiting_space = false;
+                    self.expect_sentence_cap = false;
                     return EngineAction::None;
                 }
 
@@ -242,13 +329,17 @@ impl<'a> Engine<'a> {
                 if mode == SwitchMode::Disabled {
                     self.buffer.clear();
                     self.pending_prev_word = None;
+                    self.line_words.clear();
+                    self.armed_punct_awaiting_space = false;
+                    self.expect_sentence_cap = false;
                     return EngineAction::None;
                 }
 
                 // WASD / held-key repeat protection: 3+ identical WASD/letter repeats -> game hold, ignore!
-                // Never wipe on ellipsis `...` (scancode 0x34/0x35) so `ghbdtn...` -> `привет...` works!
-                let is_ellipsis_key = matches!(key.scancode, 0x34 | 0x35) && !key.shift;
-                if !is_ellipsis_key && key.scancode == self.last_scancode {
+                // Never wipe on ellipsis `...` (scancode 0x34/0x35) or `www` (`0x11` = `w`/`ц`)!
+                let is_allowed_triple =
+                    (matches!(key.scancode, 0x34 | 0x35) && !key.shift) || key.scancode == 0x11;
+                if !is_allowed_triple && key.scancode == self.last_scancode {
                     self.repeat_streak = self.repeat_streak.saturating_add(1);
                     if self.repeat_streak >= 3 {
                         self.buffer.clear();
@@ -282,6 +373,9 @@ impl<'a> Engine<'a> {
                     return EngineAction::None;
                 }
 
+                // Any non-space printable character after `!` / `?` means no space followed immediately
+                self.armed_punct_awaiting_space = false;
+
                 if k.produced_len == 0 {
                     k.produced_len = cur_out.encode_utf16().count().max(1) as u8;
                 }
@@ -289,11 +383,12 @@ impl<'a> Engine<'a> {
                 // Sentence-ending & layout-shifted trailing punctuation that is NOT a letter in ANY layout.
                 // Handles BOTH `cjukfcty&` (RU Shift+7 -> `?`) AND `cjukfcty?` (EN Shift+/ -> `?`),
                 // plus `ghbdtn/` (RU `/` -> `.`), `ghbdtn^` (`:`), `ghbdtn$` (`;`), `ghbdtn!`, `(ghbdtn)`.
+                // Do NOT split on `/` when buffer already looks like a URL (`:` / `/` / `.`) so `ццц.нфтвуч.кг/maps` stays intact!
                 let is_trailing_slash = cur_out == "/" && !self.buffer.is_empty() && {
                     let cur_buf = cur_map
                         .map(|l| l.map_sequence(self.buffer.as_slice()))
                         .unwrap_or_default();
-                    !cur_buf.contains(':') && !cur_buf.contains('/')
+                    !cur_buf.contains(':') && !cur_buf.contains('/') && !cur_buf.contains('.')
                 };
                 if !is_letter_anywhere
                     && (matches!(cur_out, "!" | "?" | ")" | "&" | "^" | "$") || is_trailing_slash)
@@ -389,8 +484,22 @@ impl<'a> Engine<'a> {
         if self.buffer.is_empty() || self.buffer.is_overflowed() {
             self.buffer.clear();
             self.pending_prev_word = None;
+            if ch == ' ' && self.armed_punct_awaiting_space {
+                self.armed_punct_awaiting_space = false;
+                self.expect_sentence_cap = true;
+            } else {
+                self.armed_punct_awaiting_space = false;
+                if ch != ' ' {
+                    self.expect_sentence_cap = false;
+                    self.line_words.clear();
+                }
+            }
             return EngineAction::None;
         }
+
+        let need_sentence_cap = self.expect_sentence_cap;
+        self.expect_sentence_cap = false;
+        self.armed_punct_awaiting_space = false;
 
         let keys: Vec<KeyStroke> = self.buffer.as_slice().to_vec();
         let bs_count = self.buffer.total_backspace_count();
@@ -398,6 +507,10 @@ impl<'a> Engine<'a> {
 
         self.last_word_keys = keys.clone();
         self.last_word_layout = Some(current_layout);
+
+        if ch == '\r' || ch == '\n' || ch == '\t' {
+            self.line_words.clear();
+        }
 
         if was_suppressed
             || !self.config.enabled
@@ -411,6 +524,17 @@ impl<'a> Engine<'a> {
         let mode = self.rules.effective_mode(process_name, self.config.mode);
         if matches!(mode, SwitchMode::Disabled | SwitchMode::ManualOnly) {
             self.pending_prev_word = None;
+            if ch == ' ' {
+                if let Some(cm) = self.layouts.by_id(current_layout) {
+                    let orig = cm.map_sequence(&keys);
+                    self.push_line_word(PrevWord {
+                        keys,
+                        text_in_cur: orig,
+                        bs_len: bs_count,
+                        layout_id: current_layout,
+                    });
+                }
+            }
             return EngineAction::None;
         }
 
@@ -422,14 +546,55 @@ impl<'a> Engine<'a> {
         let from_badge = cur_map.badge.clone();
         let prev_word = self.pending_prev_word.take();
 
+        // 0. User-defined Snippets / Abbreviations (e.g. `мирэа` -> `ФГБОУ ВО «РТУ МИРЭА»`)
+        if !self.config.snippets.is_empty() && !may_be_mid_word {
+            let orig_low = orig_text.to_lowercase();
+            if let Some(sn) = self
+                .config
+                .snippets
+                .iter()
+                .find(|s| !s.trigger.trim().is_empty() && s.trigger.trim().to_lowercase() == orig_low)
+                .cloned()
+            {
+                let expanded = sn.expansion;
+                self.update_sentence_cap_after_token(&expanded, ch);
+                self.fixed_count = self.fixed_count.saturating_add(1);
+                self.last_undo = Some(UndoRecord {
+                    original_keys: keys,
+                    original_text: orig_text,
+                    replaced_text: expanded.clone(),
+                    delimiter: Some(ch),
+                    from_layout: current_layout,
+                    from_badge: from_badge.clone(),
+                    to_layout: current_layout,
+                    to_badge: from_badge.clone(),
+                    skip_learn_ignore: true,
+                    timestamp_ms,
+                });
+                return EngineAction::AutoReplace {
+                    target_layout: current_layout,
+                    backspace_count: bs_count,
+                    replacement: expanded,
+                    delimiter: Some(ch),
+                    from_badge: from_badge.clone(),
+                    to_badge: from_badge,
+                    feedback: FeedbackKind::Fix,
+                    show_osd: self.visual_enabled(),
+                };
+            }
+        }
+
         if self.rules.is_ignored(&orig_text) {
+            self.update_sentence_cap_after_token(&orig_text, ch);
             if ch == ' ' {
-                self.pending_prev_word = Some(PrevWord {
+                let pw = PrevWord {
                     keys,
                     text_in_cur: orig_text,
                     bs_len: bs_count,
                     layout_id: current_layout,
-                });
+                };
+                self.push_line_word(pw.clone());
+                self.pending_prev_word = Some(pw);
             }
             return EngineAction::None;
         }
@@ -451,7 +616,7 @@ impl<'a> Engine<'a> {
             false
         };
 
-        // 1. Primary check: Wrong keyboard layout
+        // 1. Primary check: Wrong keyboard layout (includes wrong-layout URLs like `ццц.нфтвуч.кг` -> `www.yandex.ru`!)
         if !skip_layout_switch_for_suffix {
             let detection = detect_wrong_layout(
                 &keys,
@@ -471,11 +636,12 @@ impl<'a> Engine<'a> {
                     ..
                 } => {
                     if mode == SwitchMode::SwitchNotify {
+                        self.update_sentence_cap_after_token(&orig_text, ch);
                         return EngineAction::SwitchOnly {
                             target_layout,
                             from_badge,
                             to_badge: target_badge,
-                            show_osd: self.config.show_osd,
+                            show_osd: self.visual_enabled(),
                         };
                     }
 
@@ -501,6 +667,7 @@ impl<'a> Engine<'a> {
                     };
 
                     // Retroactive 1-letter / short-word merge (`z ghbdtn` -> `я привет`)
+                    let mut merged_prev = false;
                     if let Some(pw) = prev_word {
                         if pw.layout_id == current_layout && pw.keys.len() <= 2 {
                             if let Some(alt_map) = self.layouts.by_id(target_layout) {
@@ -529,11 +696,23 @@ impl<'a> Engine<'a> {
                                     total_bs = pw.bs_len + 1 + bs_count;
                                     full_orig = format!("{} {}", pw.text_in_cur, orig_text);
                                     full_replacement = format!("{} {}", prev_alt, full_replacement);
+                                    merged_prev = true;
                                 }
                             }
                         }
                     }
 
+                    // Apply sentence-start capitalization if armed after `. ` / `! ` / `? ` (unless URL!)
+                    if !merged_prev
+                        && need_sentence_cap
+                        && self.config.auto_capitalize
+                        && !filter::should_ignore_token(&full_replacement)
+                    {
+                        full_replacement = capitalize_first_letter(&full_replacement);
+                    }
+
+                    self.update_sentence_cap_after_token(&full_replacement, final_delim);
+                    self.line_words.clear();
                     self.fixed_count = self.fixed_count.saturating_add(1);
                     self.last_undo = Some(UndoRecord {
                         original_keys: keys,
@@ -544,6 +723,7 @@ impl<'a> Engine<'a> {
                         from_badge: from_badge.clone(),
                         to_layout: target_layout,
                         to_badge: target_badge.clone(),
+                        skip_learn_ignore: false,
                         timestamp_ms,
                     });
 
@@ -554,7 +734,8 @@ impl<'a> Engine<'a> {
                         delimiter: Some(final_delim),
                         from_badge,
                         to_badge: target_badge,
-                        show_osd: self.config.show_osd,
+                        feedback: FeedbackKind::LayoutSwitch,
+                        show_osd: self.visual_enabled(),
                     };
                 }
 
@@ -569,17 +750,18 @@ impl<'a> Engine<'a> {
                             target_layout,
                             from_badge,
                             to_badge: target_badge,
-                            show_osd: self.config.show_osd,
+                            show_osd: self.visual_enabled(),
                         };
                     }
                     self.fixed_count = self.fixed_count.saturating_add(1);
+                    self.line_words.clear();
                     return EngineAction::ImeReplay {
                         target_layout,
                         backspace_count: bs_count,
                         latin_keys,
                         from_badge,
                         to_badge: target_badge,
-                        show_osd: self.config.show_osd,
+                        show_osd: self.visual_enabled(),
                     };
                 }
 
@@ -610,18 +792,8 @@ impl<'a> Engine<'a> {
                 .unwrap_or(false);
 
             if valid_in_cur {
-                let mut chars = lower.chars();
-                let fixed = if let Some(first) = chars.next() {
-                    let mut s = String::with_capacity(lower.len());
-                    for up in first.to_uppercase() {
-                        s.push(up);
-                    }
-                    s.push_str(chars.as_str());
-                    s
-                } else {
-                    lower
-                };
-
+                let fixed = capitalize_first_letter(&lower);
+                self.update_sentence_cap_after_token(&fixed, ch);
                 self.fixed_count = self.fixed_count.saturating_add(1);
                 self.last_undo = Some(UndoRecord {
                     original_keys: keys,
@@ -632,6 +804,7 @@ impl<'a> Engine<'a> {
                     from_badge: from_badge.clone(),
                     to_layout: current_layout,
                     to_badge: from_badge.clone(),
+                    skip_learn_ignore: true,
                     timestamp_ms,
                 });
 
@@ -640,7 +813,7 @@ impl<'a> Engine<'a> {
                     replacement: fixed,
                     delimiter: Some(ch),
                     badge: from_badge,
-                    show_osd: self.config.show_osd,
+                    show_osd: self.visual_enabled(),
                 };
             }
         }
@@ -649,9 +822,13 @@ impl<'a> Engine<'a> {
         //    3a. Single merged missing-hyphen words (`чтото` -> `что-то`, `всетаки` -> `все-таки`, `помоему` -> `по-моему`)
         //    3b. Two-word mandatory hyphen pairs (`что то` -> `что-то`, `где то` -> `где-то`, `из за` -> `из-за`)
         if self.config.auto_hyphen && mode == SwitchMode::AutoFix {
-            if let Some(joined) =
+            if let Some(mut joined) =
                 hyphen::check_single_word_missing_hyphen(&cur_map.lang_code, &orig_text)
             {
+                if need_sentence_cap && self.config.auto_capitalize {
+                    joined = capitalize_first_letter(&joined);
+                }
+                self.update_sentence_cap_after_token(&joined, ch);
                 self.fixed_count = self.fixed_count.saturating_add(1);
                 self.last_undo = Some(UndoRecord {
                     original_keys: keys.clone(),
@@ -662,15 +839,18 @@ impl<'a> Engine<'a> {
                     from_badge: from_badge.clone(),
                     to_layout: current_layout,
                     to_badge: from_badge.clone(),
+                    skip_learn_ignore: false,
                     timestamp_ms,
                 });
                 if ch == ' ' {
-                    self.pending_prev_word = Some(PrevWord {
+                    let pw = PrevWord {
                         keys,
                         text_in_cur: joined.clone(),
                         bs_len: joined.encode_utf16().count(),
                         layout_id: current_layout,
-                    });
+                    };
+                    self.push_line_word(pw.clone());
+                    self.pending_prev_word = Some(pw);
                 }
                 return EngineAction::AutoReplace {
                     target_layout: current_layout,
@@ -679,7 +859,8 @@ impl<'a> Engine<'a> {
                     delimiter: Some(ch),
                     from_badge: from_badge.clone(),
                     to_badge: from_badge,
-                    show_osd: false,
+                    feedback: FeedbackKind::Fix,
+                    show_osd: self.visual_enabled(),
                 };
             }
 
@@ -691,6 +872,7 @@ impl<'a> Engine<'a> {
                         let full_orig = format!("{} {}", pw.text_in_cur, orig_text);
                         if !self.rules.is_ignored(&full_orig) {
                             let total_bs = pw.bs_len + 1 + bs_count;
+                            self.update_sentence_cap_after_token(&joined, ch);
                             self.fixed_count = self.fixed_count.saturating_add(1);
                             self.last_undo = Some(UndoRecord {
                                 original_keys: keys,
@@ -701,6 +883,7 @@ impl<'a> Engine<'a> {
                                 from_badge: from_badge.clone(),
                                 to_layout: current_layout,
                                 to_badge: from_badge.clone(),
+                                skip_learn_ignore: false,
                                 timestamp_ms,
                             });
                             return EngineAction::AutoReplace {
@@ -710,7 +893,8 @@ impl<'a> Engine<'a> {
                                 delimiter: Some(ch),
                                 from_badge: from_badge.clone(),
                                 to_badge: from_badge,
-                                show_osd: false,
+                                feedback: FeedbackKind::Fix,
+                                show_osd: self.visual_enabled(),
                             };
                         }
                     }
@@ -719,12 +903,15 @@ impl<'a> Engine<'a> {
         }
 
         // 4. Opt-in Typo Auto-Fix (`поробовал` -> `попробовал`, `начаьт` -> `начать`, `првиет` -> `привет`)
-        //    Works even on the first word after clicking into an empty input box (only guards <= 4 char clicked tails!).
         let allow_typo_after_click = !may_be_mid_word || orig_text.chars().count() >= 5;
         if self.config.typo_fix && mode == SwitchMode::AutoFix && allow_typo_after_click {
             if let Some(model) = self.models.get(&cur_map.lang_code) {
-                if let Some(fixed) = typo::suggest_typo_fix(&orig_text, model) {
+                if let Some(mut fixed) = typo::suggest_typo_fix(&orig_text, model) {
+                    if need_sentence_cap && self.config.auto_capitalize {
+                        fixed = capitalize_first_letter(&fixed);
+                    }
                     if fixed != orig_text {
+                        self.update_sentence_cap_after_token(&fixed, ch);
                         self.fixed_count = self.fixed_count.saturating_add(1);
                         self.last_undo = Some(UndoRecord {
                             original_keys: keys.clone(),
@@ -735,15 +922,18 @@ impl<'a> Engine<'a> {
                             from_badge: from_badge.clone(),
                             to_layout: current_layout,
                             to_badge: from_badge.clone(),
+                            skip_learn_ignore: false,
                             timestamp_ms,
                         });
                         if ch == ' ' {
-                            self.pending_prev_word = Some(PrevWord {
+                            let pw = PrevWord {
                                 keys,
                                 text_in_cur: fixed.clone(),
                                 bs_len: fixed.encode_utf16().count(),
                                 layout_id: current_layout,
-                            });
+                            };
+                            self.push_line_word(pw.clone());
+                            self.pending_prev_word = Some(pw);
                         }
                         return EngineAction::AutoReplace {
                             target_layout: current_layout,
@@ -752,22 +942,82 @@ impl<'a> Engine<'a> {
                             delimiter: Some(ch),
                             from_badge: from_badge.clone(),
                             to_badge: from_badge,
-                            show_osd: false,
+                            feedback: FeedbackKind::Fix,
+                            show_osd: self.visual_enabled(),
                         };
                     }
                 }
             }
         }
 
-        // Always record completed word before Space so `что то` -> `что-то` and `z ghbdtn` -> `я привет`
-        // work seamlessly even on the very first phrase after clicking into a chat/editor box!
+        // 5. Auto-Capitalize after sentence-ending `. ` / `! ` / `? ` (enabled by default!)
+        if need_sentence_cap
+            && self.config.auto_capitalize
+            && mode == SwitchMode::AutoFix
+            && !may_be_mid_word
+            && !filter::should_ignore_token(&orig_text)
+        {
+            if let Some(first_ch) = orig_text.chars().next() {
+                if first_ch.is_lowercase() {
+                    let cap = capitalize_first_letter(&orig_text);
+                    if cap != orig_text {
+                        self.update_sentence_cap_after_token(&cap, ch);
+                        self.fixed_count = self.fixed_count.saturating_add(1);
+                        let mut cap_keys = keys.clone();
+                        if let Some(k0) = cap_keys.first_mut() {
+                            k0.shift = true;
+                        }
+                        self.last_undo = Some(UndoRecord {
+                            original_keys: keys,
+                            original_text: orig_text,
+                            replaced_text: cap.clone(),
+                            delimiter: Some(ch),
+                            from_layout: current_layout,
+                            from_badge: from_badge.clone(),
+                            to_layout: current_layout,
+                            to_badge: from_badge.clone(),
+                            skip_learn_ignore: true,
+                            timestamp_ms,
+                        });
+                        if ch == ' ' {
+                            let pw = PrevWord {
+                                keys: cap_keys,
+                                text_in_cur: cap.clone(),
+                                bs_len: cap.encode_utf16().count(),
+                                layout_id: current_layout,
+                            };
+                            self.push_line_word(pw.clone());
+                            self.pending_prev_word = Some(pw);
+                        }
+                        return EngineAction::AutoReplace {
+                            target_layout: current_layout,
+                            backspace_count: bs_count,
+                            replacement: cap,
+                            delimiter: Some(ch),
+                            from_badge: from_badge.clone(),
+                            to_badge: from_badge,
+                            feedback: FeedbackKind::Fix,
+                            show_osd: self.visual_enabled(),
+                        };
+                    }
+                }
+            }
+        }
+
+        // Update sentence-cap arming state for the next word
+        self.update_sentence_cap_after_token(&orig_text, ch);
+
+        // Always record completed word before Space so `что то` -> `что-то`, `z ghbdtn` -> `я привет`,
+        // and Convert Last Line (`Shift+Pause`) work seamlessly!
         if ch == ' ' {
-            self.pending_prev_word = Some(PrevWord {
+            let pw = PrevWord {
                 keys,
                 text_in_cur: orig_text,
                 bs_len: bs_count,
                 layout_id: current_layout,
-            });
+            };
+            self.push_line_word(pw.clone());
+            self.pending_prev_word = Some(pw);
         }
 
         EngineAction::None
@@ -785,6 +1035,9 @@ impl<'a> Engine<'a> {
         }
 
         self.pending_prev_word = None;
+        self.line_words.clear();
+        self.expect_sentence_cap = false;
+        self.armed_punct_awaiting_space = false;
         self.fixed_count = self.fixed_count.saturating_sub(1);
 
         let extra_delim = if rec.delimiter.is_some() { 1 } else { 0 };
@@ -794,7 +1047,7 @@ impl<'a> Engine<'a> {
             restore.push(d);
         }
 
-        let learned = if self.config.auto_learn_on_undo {
+        let learned = if self.config.auto_learn_on_undo && !rec.skip_learn_ignore {
             if self.rules.add_ignore(&rec.original_text) {
                 Some(rec.original_text)
             } else {
@@ -811,7 +1064,7 @@ impl<'a> Engine<'a> {
             from_badge: rec.to_badge,
             to_badge: rec.from_badge,
             learned_ignore: learned,
-            show_osd: self.config.show_osd,
+            show_osd: self.visual_enabled(),
         }
     }
 
@@ -848,7 +1101,7 @@ impl<'a> Engine<'a> {
         let target_map = &self.layouts.layouts[next_idx];
 
         let raw = target_map.map_sequence(&keys);
-        let replacement = if target_map.script == crate::keymap::ScriptFamily::Hangul {
+        let replacement = if target_map.script == ScriptFamily::Hangul {
             crate::detector::hangul::compose_jamo(&raw)
         } else {
             raw
@@ -865,6 +1118,7 @@ impl<'a> Engine<'a> {
             from_badge: cur_map.badge.clone(),
             to_layout: target_map.id,
             to_badge: target_map.badge.clone(),
+            skip_learn_ignore: true,
             timestamp_ms,
         });
 
@@ -875,7 +1129,205 @@ impl<'a> Engine<'a> {
             delimiter: if had_delim { Some(' ') } else { None },
             from_badge: cur_map.badge.clone(),
             to_badge: target_map.badge.clone(),
-            show_osd: self.config.show_osd,
+            feedback: FeedbackKind::LayoutSwitch,
+            show_osd: self.visual_enabled(),
         }
     }
+
+    /// Convert the entire mistyped last line (up to 8 recent space-separated words + active buffer)
+    /// in one shot without highlighting — inspired by Mahou (`Shift+Pause`) and Punto Switcher.
+    fn handle_convert_line(&mut self, current_layout: LayoutId, timestamp_ms: u64) -> EngineAction {
+        if !self.config.enabled {
+            return EngineAction::None;
+        }
+        if self.layouts.layouts.len() < 2 {
+            return EngineAction::None;
+        }
+
+        let mut words: Vec<PrevWord> = core::mem::take(&mut self.line_words);
+        let had_trailing_space = self.buffer.is_empty();
+        if !self.buffer.is_empty() {
+            let keys = self.buffer.as_slice().to_vec();
+            let bs = self.buffer.total_backspace_count();
+            self.buffer.clear();
+            let text_in_cur = self
+                .layouts
+                .by_id(current_layout)
+                .map(|m| m.map_sequence(&keys))
+                .unwrap_or_default();
+            words.push(PrevWord {
+                keys,
+                text_in_cur,
+                bs_len: bs,
+                layout_id: current_layout,
+            });
+        }
+        self.pending_prev_word = None;
+        self.last_word_keys.clear();
+
+        if words.is_empty() {
+            return EngineAction::ConvertSelection;
+        }
+
+        let src_layout = words.last().map(|w| w.layout_id).unwrap_or(current_layout);
+        // Keep only the contiguous trailing suffix of words typed on `src_layout`
+        let start_idx = words
+            .iter()
+            .rposition(|w| w.layout_id != src_layout)
+            .map(|i| i + 1)
+            .unwrap_or(0);
+        let slice = &words[start_idx..];
+        if slice.is_empty() {
+            return EngineAction::ConvertSelection;
+        }
+
+        let cur_idx = self
+            .layouts
+            .layouts
+            .iter()
+            .position(|l| l.id == src_layout)
+            .unwrap_or(0);
+        let next_idx = (cur_idx + 1) % self.layouts.layouts.len();
+        let cur_map = &self.layouts.layouts[cur_idx];
+        let target_map = &self.layouts.layouts[next_idx];
+
+        let mut orig_parts = Vec::with_capacity(slice.len());
+        let mut repl_parts = Vec::with_capacity(slice.len());
+        let mut total_bs = 0usize;
+        for (i, w) in slice.iter().enumerate() {
+            if i > 0 {
+                total_bs += 1; // space between words
+            }
+            total_bs += w.bs_len;
+            orig_parts.push(w.text_in_cur.clone());
+            let raw = target_map.map_sequence(&w.keys);
+            let mapped = if target_map.script == ScriptFamily::Hangul {
+                crate::detector::hangul::compose_jamo(&raw)
+            } else {
+                raw
+            };
+            repl_parts.push(mapped);
+        }
+        if had_trailing_space {
+            total_bs += 1;
+        }
+
+        let full_orig = orig_parts.join(" ");
+        let full_repl = repl_parts.join(" ");
+
+        self.fixed_count = self.fixed_count.saturating_add(1);
+        self.last_undo = Some(UndoRecord {
+            original_keys: slice.last().map(|w| w.keys.clone()).unwrap_or_default(),
+            original_text: full_orig,
+            replaced_text: full_repl.clone(),
+            delimiter: if had_trailing_space { Some(' ') } else { None },
+            from_layout: cur_map.id,
+            from_badge: cur_map.badge.clone(),
+            to_layout: target_map.id,
+            to_badge: target_map.badge.clone(),
+            skip_learn_ignore: true,
+            timestamp_ms,
+        });
+
+        EngineAction::AutoReplace {
+            target_layout: target_map.id,
+            backspace_count: total_bs,
+            replacement: full_repl,
+            delimiter: if had_trailing_space { Some(' ') } else { None },
+            from_badge: cur_map.badge.clone(),
+            to_badge: target_map.badge.clone(),
+            feedback: FeedbackKind::LayoutSwitch,
+            show_osd: self.visual_enabled(),
+        }
+    }
+}
+
+fn capitalize_first_letter(s: &str) -> String {
+    let mut chars = s.chars();
+    let Some(first) = chars.next() else {
+        return String::new();
+    };
+    let mut out = String::with_capacity(s.len() + 2);
+    for up in first.to_uppercase() {
+        out.push(up);
+    }
+    out.push_str(chars.as_str());
+    out
+}
+
+/// Returns true if `token` ends a sentence (`.`, `!`, `?`), while skipping
+/// abbreviations (`т.д.`, `т.п.`, `г.`, `др.`, `e.g.`, `dr.`), numbers (`1.`), ellipsis (`...`), and URLs!
+fn should_capitalize_after_sentence_end(token: &str) -> bool {
+    let trimmed = token.trim();
+    if trimmed.is_empty() || trimmed.ends_with("..") {
+        return false;
+    }
+    let Some(last) = trimmed.chars().next_back() else {
+        return false;
+    };
+    if matches!(last, '!' | '?') {
+        return trimmed.chars().any(|c| c.is_alphabetic());
+    }
+    if last != '.' {
+        return false;
+    }
+
+    let stem = &trimmed[..trimmed.len() - 1];
+    // Skip empty, multi-dot tokens (`т.д.`, `e.g.`, `github.com`, `www.ya.ru`), URLs, or digits (`1.`, `v2.`)
+    if stem.is_empty()
+        || stem.contains('.')
+        || stem.contains('/')
+        || stem.contains(':')
+        || stem.chars().any(|c| c.is_ascii_digit())
+    {
+        return false;
+    }
+
+    // Must contain at least 2 letters (skips 1-letter initials/abbreviations like `т.`, `г.`, `д.`, `п.`, `с.`, `А.`)
+    let alpha_len = stem.chars().filter(|c| c.is_alphabetic()).count();
+    if alpha_len < 2 {
+        return false;
+    }
+
+    let low = stem.to_lowercase();
+    !matches!(
+        low.as_str(),
+        "др" | "пр"
+            | "ул"
+            | "кв"
+            | "обл"
+            | "руб"
+            | "тыс"
+            | "млн"
+            | "млрд"
+            | "см"
+            | "мм"
+            | "км"
+            | "кг"
+            | "мин"
+            | "сек"
+            | "стр"
+            | "рис"
+            | "табл"
+            | "им"
+            | "тел"
+            | "корп"
+            | "гл"
+            | "ст"
+            | "mr"
+            | "ms"
+            | "mrs"
+            | "dr"
+            | "vs"
+            | "jr"
+            | "sr"
+            | "no"
+            | "fig"
+            | "eq"
+            | "etc"
+            | "inc"
+            | "ltd"
+            | "prof"
+            | "approx"
+    )
 }

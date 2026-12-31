@@ -1,13 +1,14 @@
-//! `layo-settings-ui` — On-demand localized native Settings UI process for Layo v0.3.
+//! `layo-settings-ui` — On-demand localized native Settings UI process for Layo v0.4.
 //! Features:
 //! - Crisp embedded 32×32 window & taskbar icon (`tao::window::Icon`)
 //! - Native Windows 11 Dark Titlebar sync (`DWMWA_USE_IMMERSIVE_DARK_MODE`)
-//! - Auto-detected OS display language + live switcher
-//! - Instant auto-save + live hot-reload signal to daemon
-//! - Real full-engine Phrase Test Lab (`z ghbdtn`, `ghbdtn!`, `тут`, `где то`, `првиет`, `супер дупер`)
+//! - Russian primary default language + live switcher (RU / EN / Auto / UK / DE / ES / FR / ZH / AR)
+//! - Green ON / Grey OFF toggles, Autostart at top of General, per-tab Reset + Global Reset
+//! - Snippets / Abbreviations editor, searchable running-apps picker (zero Windows system junk)
+//! - Sound preview button (`TEST_SOUND`), live full-engine Phrase Test Lab
 
-use layo_core::config::{Config, OsdStyle};
-use layo_core::engine::{Engine, EngineAction, InputEvent};
+use layo_core::config::{Config, IndicatorStyle, OsdStyle, Snippet};
+use layo_core::engine::{Engine, EngineAction, FeedbackKind, InputEvent};
 use layo_core::keymap::LayoutTable;
 use layo_core::packs::{registry_all, ALL_PACKS};
 use layo_core::rules::{AppRule, RuleStore, SwitchMode};
@@ -27,15 +28,19 @@ enum UserEvent {
     ApplyTheme(String),
 }
 
-pub fn run_settings_window<F>(
+#[allow(clippy::too_many_arguments)]
+pub fn run_settings_window<F, S>(
     config: Config,
     layouts: LayoutTable,
+    running_apps: Vec<(String, String)>,
     system_ui_lang: &str,
     fixed_count: u32,
     on_saved: F,
+    on_test_sound: S,
 ) -> Result<(), String>
 where
     F: Fn(bool) + Send + 'static,
+    S: Fn() + Send + 'static,
 {
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
@@ -45,8 +50,8 @@ where
     let window = WindowBuilder::new()
         .with_title("Layo")
         .with_window_icon(win_icon)
-        .with_inner_size(LogicalSize::new(760.0, 540.0))
-        .with_min_inner_size(LogicalSize::new(620.0, 440.0))
+        .with_inner_size(LogicalSize::new(790.0, 580.0))
+        .with_min_inner_size(LogicalSize::new(640.0, 460.0))
         .build(&event_loop)
         .map_err(|e| e.to_string())?;
 
@@ -55,6 +60,7 @@ where
     let live_cfg = Arc::new(Mutex::new(config.clone()));
     let sys_lang_owned = system_ui_lang.to_string();
     let layouts_for_ipc = layouts.clone();
+    let apps_for_ipc = running_apps;
     let cfg_for_ipc = live_cfg.clone();
 
     let web_data_dir = webview_data_dir();
@@ -67,10 +73,17 @@ where
             let body = req.body();
             if body == "INIT" {
                 let cfg_snap = cfg_for_ipc.lock().map(|g| g.clone()).unwrap_or_default();
-                let init_json =
-                    build_init_json(&cfg_snap, &layouts_for_ipc, &sys_lang_owned, fixed_count);
+                let init_json = build_init_json(
+                    &cfg_snap,
+                    &layouts_for_ipc,
+                    &apps_for_ipc,
+                    &sys_lang_owned,
+                    fixed_count,
+                );
                 let script = format!("window.__hydrate({});", init_json);
                 let _ = proxy.send_event(UserEvent::EvalScript(script));
+            } else if body == "TEST_SOUND" {
+                on_test_sound();
             } else if let Some(phrase) = body.strip_prefix("TEST:") {
                 let cfg_snap = cfg_for_ipc.lock().map(|g| g.clone()).unwrap_or_default();
                 let result = run_test_phrase(phrase, &layouts_for_ipc, cfg_snap);
@@ -97,7 +110,36 @@ where
                     let _ = proxy.send_event(UserEvent::ApplyTheme(theme_str));
                     on_saved(autostart);
                 }
-            } else if body == "RESET" {
+            } else if let Some(tab) = body.strip_prefix("RESET_TAB:") {
+                let mut cfg_snap = cfg_for_ipc.lock().map(|g| g.clone()).unwrap_or_default();
+                if tab == "exceptions" {
+                    let rs = RuleStore::default();
+                    let ign_path = Config::ignore_path();
+                    if let Some(p) = ign_path.parent() {
+                        let _ = std::fs::create_dir_all(p);
+                    }
+                    let _ = std::fs::write(&ign_path, rs.save_ignore_text());
+                } else {
+                    cfg_snap.reset_section(tab);
+                    let _ = cfg_snap.save_to_path(&Config::config_path());
+                }
+                let theme_str = cfg_snap.theme.clone();
+                let autostart = cfg_snap.start_with_os;
+                if let Ok(mut guard) = cfg_for_ipc.lock() {
+                    *guard = cfg_snap.clone();
+                }
+                let _ = proxy.send_event(UserEvent::ApplyTheme(theme_str));
+                on_saved(autostart);
+                let init_json = build_init_json(
+                    &cfg_snap,
+                    &layouts_for_ipc,
+                    &apps_for_ipc,
+                    &sys_lang_owned,
+                    fixed_count,
+                );
+                let script = format!("window.__hydrate({});", init_json);
+                let _ = proxy.send_event(UserEvent::EvalScript(script));
+            } else if body == "RESET_ALL" || body == "RESET" {
                 let def = Config::default();
                 let theme_str = def.theme.clone();
                 let autostart = def.start_with_os;
@@ -105,8 +147,23 @@ where
                     *guard = def.clone();
                 }
                 let _ = def.save_to_path(&Config::config_path());
+                let rs = RuleStore::default();
+                let ign_path = Config::ignore_path();
+                if let Some(p) = ign_path.parent() {
+                    let _ = std::fs::create_dir_all(p);
+                }
+                let _ = std::fs::write(&ign_path, rs.save_ignore_text());
                 let _ = proxy.send_event(UserEvent::ApplyTheme(theme_str));
                 on_saved(autostart);
+                let init_json = build_init_json(
+                    &def,
+                    &layouts_for_ipc,
+                    &apps_for_ipc,
+                    &sys_lang_owned,
+                    fixed_count,
+                );
+                let script = format!("window.__hydrate({});", init_json);
+                let _ = proxy.send_event(UserEvent::EvalScript(script));
             }
         });
 
@@ -197,14 +254,12 @@ fn apply_native_titlebar_theme(window: &tao::window::Window, theme: &str) {
 fn apply_native_titlebar_theme(_window: &tao::window::Window, _theme: &str) {}
 
 /// Full-engine Phrase Test Lab: simulates typing the entire phrase through the real `Engine`
-/// with the user's live config (1-letter merge, hyphens, punctuation, opt-in typos & auto-hyphen!).
+/// with the user's live config (URLs, snippets, auto-capitalize, 1-letter merge, typos & auto-hyphen!).
 fn run_test_phrase(phrase: &str, table: &LayoutTable, mut cfg: Config) -> String {
     cfg.enabled = true;
     cfg.mode = SwitchMode::AutoFix;
 
     let models = registry_all();
-    // Pick the best matching source layout, breaking ties (e.g. Russian words on [EN, RU, UK])
-    // by the language model's score rather than picking the last layout in OS order!
     let Some(src) = table
         .layouts
         .iter()
@@ -259,8 +314,6 @@ fn run_test_phrase(phrase: &str, table: &LayoutTable, mut cfg: Config) -> String
             apply_test_action(&mut output, &mut cur_layout, &mut events_log, act, Some(' '));
         } else {
             let cur_map = table.by_id(cur_layout).unwrap_or(&src);
-            // Physical keystrokes come from the initial typing layout (`src`), then map into
-            // the live `cur_layout` — matching what happens on a real keyboard after Layo switches!
             let key_opt = src
                 .text_to_keys(&ch.to_string())
                 .into_iter()
@@ -333,6 +386,7 @@ fn apply_test_action(
             delimiter,
             from_badge,
             to_badge,
+            feedback,
             ..
         } => {
             pop_utf16_units(output, backspace_count);
@@ -343,7 +397,7 @@ fn apply_test_action(
             *cur_layout = target_layout;
             if from_badge != to_badge {
                 log.push(format!("{}→{}", from_badge, to_badge));
-            } else {
+            } else if feedback == FeedbackKind::Fix {
                 log.push("fixed".into());
             }
         }
@@ -400,6 +454,7 @@ fn json_escape(s: &str) -> String {
 fn build_init_json(
     cfg: &Config,
     layouts: &LayoutTable,
+    running_apps: &[(String, String)],
     sys_lang: &str,
     fixed_count: u32,
 ) -> String {
@@ -415,6 +470,32 @@ fn build_init_json(
         ));
     }
     rules_json.push(']');
+
+    let mut snippets_json = String::from("[");
+    for (i, s) in cfg.snippets.iter().enumerate() {
+        if i > 0 {
+            snippets_json.push(',');
+        }
+        snippets_json.push_str(&format!(
+            "{{\"trigger\":{},\"expansion\":{}}}",
+            json_escape(&s.trigger),
+            json_escape(&s.expansion)
+        ));
+    }
+    snippets_json.push(']');
+
+    let mut running_json = String::from("[");
+    for (i, (label, exe)) in running_apps.iter().enumerate() {
+        if i > 0 {
+            running_json.push(',');
+        }
+        running_json.push_str(&format!(
+            "{{\"label\":{},\"exe\":{}}}",
+            json_escape(label),
+            json_escape(exe)
+        ));
+    }
+    running_json.push(']');
 
     let mut layouts_json = String::from("[");
     for (i, l) in layouts.layouts.iter().enumerate() {
@@ -449,7 +530,7 @@ fn build_init_json(
     ign_json.push(']');
 
     format!(
-        "{{\"system_lang\":{},\"fixed_count\":{},\"config\":{{\"enabled\":{},\"mode\":{},\"ui_lang\":{},\"theme\":{},\"sensitivity\":{:.2},\"show_osd\":{},\"osd_style\":{},\"osd_duration_ms\":{},\"caps_lock_fix\":{},\"typo_fix\":{},\"auto_hyphen\":{},\"pause_in_games\":{},\"pause_in_passwords\":{},\"auto_learn_on_undo\":{},\"start_with_os\":{},\"hotkey_convert\":{},\"hotkey_undo\":{},\"hotkey_pause\":{},\"app_rules\":{}}},\"layouts\":{},\"ignore_words\":{}}}",
+        "{{\"system_lang\":{},\"fixed_count\":{},\"config\":{{\"enabled\":{},\"mode\":{},\"ui_lang\":{},\"theme\":{},\"sensitivity\":{:.2},\"indicator_style\":{},\"show_osd\":{},\"osd_style\":{},\"osd_duration_ms\":{},\"sound_enabled\":{},\"auto_capitalize\":{},\"caps_lock_fix\":{},\"typo_fix\":{},\"auto_hyphen\":{},\"double_shift_switch\":{},\"pause_in_games\":{},\"pause_in_passwords\":{},\"auto_learn_on_undo\":{},\"start_with_os\":{},\"hotkey_convert\":{},\"hotkey_convert_line\":{},\"hotkey_convert_case\":{},\"hotkey_undo\":{},\"hotkey_pause\":{},\"app_rules\":{},\"snippets\":{}}},\"layouts\":{},\"running_apps\":{},\"ignore_words\":{}}}",
         json_escape(sys_lang),
         fixed_count,
         cfg.enabled,
@@ -457,21 +538,29 @@ fn build_init_json(
         json_escape(&cfg.ui_lang),
         json_escape(&cfg.theme),
         cfg.sensitivity,
+        json_escape(cfg.indicator_style.as_str()),
         cfg.show_osd,
         json_escape(cfg.osd_style.as_str()),
         cfg.osd_duration_ms,
+        cfg.sound_enabled,
+        cfg.auto_capitalize,
         cfg.caps_lock_fix,
         cfg.typo_fix,
         cfg.auto_hyphen,
+        cfg.double_shift_switch,
         cfg.pause_in_games,
         cfg.pause_in_passwords,
         cfg.auto_learn_on_undo,
         cfg.start_with_os,
         json_escape(&cfg.hotkey_convert),
+        json_escape(&cfg.hotkey_convert_line),
+        json_escape(&cfg.hotkey_convert_case),
         json_escape(&cfg.hotkey_undo),
         json_escape(&cfg.hotkey_pause),
         rules_json,
+        snippets_json,
         layouts_json,
+        running_json,
         ign_json
     )
 }
@@ -494,27 +583,33 @@ fn parse_save_payload(base_cfg: Config, json: &str) -> Option<(Config, Vec<Strin
     if let Some(s) = extract_str(json, "\"ui_lang\"") { cfg.ui_lang = s; }
     if let Some(s) = extract_str(json, "\"theme\"") { cfg.theme = s; }
     if let Some(f) = extract_num(json, "\"sensitivity\"") { cfg.sensitivity = (f as f32).clamp(0.5, 1.5); }
-    if let Some(b) = extract_bool(json, "\"show_osd\"") { cfg.show_osd = b; }
+    if let Some(s) = extract_str(json, "\"indicator_style\"") {
+        cfg.indicator_style = IndicatorStyle::from_str(&s);
+        cfg.show_osd = cfg.indicator_style != IndicatorStyle::None;
+    } else if let Some(b) = extract_bool(json, "\"show_osd\"") {
+        cfg.show_osd = b;
+    }
     if let Some(s) = extract_str(json, "\"osd_style\"") { cfg.osd_style = OsdStyle::from_str(&s); }
     if let Some(n) = extract_num(json, "\"osd_duration_ms\"") { cfg.osd_duration_ms = (n as u32).clamp(200, 3000); }
+    if let Some(b) = extract_bool(json, "\"sound_enabled\"") { cfg.sound_enabled = b; }
+    if let Some(b) = extract_bool(json, "\"auto_capitalize\"") { cfg.auto_capitalize = b; }
     if let Some(b) = extract_bool(json, "\"caps_lock_fix\"") { cfg.caps_lock_fix = b; }
     if let Some(b) = extract_bool(json, "\"typo_fix\"") { cfg.typo_fix = b; }
     if let Some(b) = extract_bool(json, "\"auto_hyphen\"") { cfg.auto_hyphen = b; }
+    if let Some(b) = extract_bool(json, "\"double_shift_switch\"") { cfg.double_shift_switch = b; }
     if let Some(b) = extract_bool(json, "\"pause_in_games\"") { cfg.pause_in_games = b; }
     if let Some(b) = extract_bool(json, "\"pause_in_passwords\"") { cfg.pause_in_passwords = b; }
     if let Some(b) = extract_bool(json, "\"auto_learn_on_undo\"") { cfg.auto_learn_on_undo = b; }
     if let Some(b) = extract_bool(json, "\"start_with_os\"") { cfg.start_with_os = b; }
     if let Some(s) = extract_str(json, "\"hotkey_convert\"") { cfg.hotkey_convert = s; }
+    if let Some(s) = extract_str(json, "\"hotkey_convert_line\"") { cfg.hotkey_convert_line = s; }
+    if let Some(s) = extract_str(json, "\"hotkey_convert_case\"") { cfg.hotkey_convert_case = s; }
     if let Some(s) = extract_str(json, "\"hotkey_undo\"") { cfg.hotkey_undo = s; }
     if let Some(s) = extract_str(json, "\"hotkey_pause\"") { cfg.hotkey_pause = s; }
 
     if let Some(arr) = extract_bracket_slice(json, "\"app_rules\"") {
         let mut rules = Vec::new();
-        let mut cursor = arr;
-        while let Some(obj_start) = cursor.find('{') {
-            let rest = &cursor[obj_start..];
-            let Some(obj_end) = rest.find('}') else { break; };
-            let obj = &rest[..=obj_end];
+        for obj in split_json_objects(arr) {
             if let (Some(p), Some(m)) = (
                 extract_str(obj, "\"process_name\""),
                 extract_str(obj, "\"mode\""),
@@ -524,9 +619,26 @@ fn parse_save_payload(base_cfg: Config, json: &str) -> Option<(Config, Vec<Strin
                     mode: SwitchMode::from_str(&m),
                 });
             }
-            cursor = &rest[obj_end + 1..];
         }
         cfg.app_rules = rules;
+    }
+
+    if let Some(arr) = extract_bracket_slice(json, "\"snippets\"") {
+        let mut snippets = Vec::new();
+        for obj in split_json_objects(arr) {
+            if let (Some(tr), Some(ex)) = (
+                extract_str(obj, "\"trigger\""),
+                extract_str(obj, "\"expansion\""),
+            ) {
+                if !tr.trim().is_empty() && !ex.is_empty() {
+                    snippets.push(Snippet {
+                        trigger: tr.trim().to_string(),
+                        expansion: ex,
+                    });
+                }
+            }
+        }
+        cfg.snippets = snippets;
     }
 
     let mut ignores = Vec::new();
@@ -559,6 +671,46 @@ fn parse_save_payload(base_cfg: Config, json: &str) -> Option<(Config, Vec<Strin
     Some((cfg, ignores))
 }
 
+fn split_json_objects(arr: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    let mut in_str = false;
+    let mut escaped = false;
+    let mut start = None;
+
+    for (i, ch) in arr.char_indices() {
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_str = true,
+            '{' => {
+                if depth == 0 {
+                    start = Some(i);
+                }
+                depth += 1;
+            }
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    if let Some(s) = start.take() {
+                        out.push(&arr[s..=i]);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 fn extract_after<'a>(json: &'a str, key: &str) -> Option<&'a str> {
     let idx = json.find(key)?;
     let rest = &json[idx + key.len()..];
@@ -583,10 +735,23 @@ fn extract_str(json: &str, key: &str) -> Option<String> {
     let mut out = String::new();
     let mut escaped = false;
     for ch in v[1..].chars() {
-        if escaped { out.push(ch); escaped = false; }
-        else if ch == '\\' { escaped = true; }
-        else if ch == '"' { return Some(out); }
-        else { out.push(ch); }
+        if escaped {
+            match ch {
+                'n' => out.push('\n'),
+                'r' => out.push('\r'),
+                't' => out.push('\t'),
+                '"' => out.push('"'),
+                '\\' => out.push('\\'),
+                other => out.push(other),
+            }
+            escaped = false;
+        } else if ch == '\\' {
+            escaped = true;
+        } else if ch == '"' {
+            return Some(out);
+        } else {
+            out.push(ch);
+        }
     }
     None
 }

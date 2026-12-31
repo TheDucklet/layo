@@ -1,28 +1,30 @@
 //! Low-level Windows keyboard & mouse hooks (`WH_KEYBOARD_LL` + `WH_MOUSE_LL`).
 //! Features:
 //! - ~5µs cached context lookup per HWND + 4-signal gaming detector
-//! - Mid-word edit protection (`CursorNavigated` / `MouseClicked` / `Backspace` on empty buffer)
-//! - Hardware-verified accidental CapsLock fix (`пРИВЕТ -> Привет`, immune to `iPHONE`)
-//! - `Ctrl+Z` Undo + dynamic hotkey matching (`Ctrl+Shift+Space` + `Pause` for laptops & desktops)
-//! - Dynamic OS layout hot-reload + `Arc<LayoutTable>` zero-duplicate sharing + working-set trim
+//! - 1–2px screen-edge ambient flash (Emerald Green / Coral Red / Luminous White) + optional Sonoma bubble
+//! - Crisp in-RAM synthesized micro-chimes (`winmm.dll!PlaySoundW`, ~12 KB total)
+//! - Wrong-layout URL fix, user snippets, auto-capitalize after `. ` / `! ` / `? `
+//! - Convert whole last line (`Shift+Pause`), cycle selected case (`Ctrl+Shift+U`), opt-in Double-Shift
+//! - Mid-word edit protection, hardware CapsLock fix, `Ctrl+Z` Undo, dynamic OS layout hot-reload
 
 use crate::windows::context::{
     active_process_info, is_gaming_context, is_password_field, trim_memory,
 };
 use crate::windows::inject::{
-    convert_selected_text, replay_ascii_to_ime, replace_text, switch_layout, toggle_capslock,
-    LAYO_MAGIC,
+    convert_selected_case, convert_selected_text, replay_ascii_to_ime, replace_text, switch_layout,
+    toggle_capslock, LAYO_MAGIC,
 };
 use crate::windows::ipc::{create_reload_event, poll_reload_event, SingleInstanceGuard};
 use crate::windows::layout::{foreground_layout, query_installed_layouts};
 use crate::windows::osd::OsdController;
+use crate::windows::sound::play_feedback;
 use crate::windows::tray::{
     set_autostart, spawn_settings_window, TrayIcon, TrayMenuState, CMD_MODE_AUTO, CMD_MODE_MANUAL,
     CMD_MODE_NOTIFY, CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_ENABLED,
 };
 use layo_core::buffer::KeyStroke;
-use layo_core::config::{Config, OsdStyle};
-use layo_core::engine::{Engine, EngineAction, InputEvent};
+use layo_core::config::{Config, IndicatorStyle, OsdStyle};
+use layo_core::engine::{Engine, EngineAction, FeedbackKind, InputEvent};
 use layo_core::keymap::LayoutTable;
 use layo_core::packs::registry_for_languages;
 use layo_core::rules::SwitchMode;
@@ -45,8 +47,18 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageW, SetWindowsHookExW,
     TranslateMessage, UnhookWindowsHookEx, HHOOK, KBDLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL,
-    WH_MOUSE_LL, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_RBUTTONDOWN, WM_SYSKEYDOWN,
+    WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_RBUTTONDOWN,
+    WM_SYSKEYDOWN,
 };
+
+struct VisualCfg {
+    show_visual: bool,
+    indicator_style: IndicatorStyle,
+    osd_style: OsdStyle,
+    theme: String,
+    duration_ms: u32,
+    sound_enabled: bool,
+}
 
 enum WorkerJob {
     Replace {
@@ -57,21 +69,15 @@ enum WorkerJob {
         turn_off_caps: bool,
         from_badge: String,
         to_badge: String,
-        is_undo: bool,
-        show_osd: bool,
-        osd_style: OsdStyle,
-        theme: String,
-        osd_duration_ms: u32,
+        feedback: FeedbackKind,
+        visual: VisualCfg,
         learned_ignore: Option<String>,
     },
     SwitchOnly {
         target_layout: u64,
         from_badge: String,
         to_badge: String,
-        show_osd: bool,
-        osd_style: OsdStyle,
-        theme: String,
-        osd_duration_ms: u32,
+        visual: VisualCfg,
     },
     ImeReplay {
         target_layout: u64,
@@ -79,17 +85,14 @@ enum WorkerJob {
         latin_keys: String,
         from_badge: String,
         to_badge: String,
-        show_osd: bool,
-        osd_style: OsdStyle,
-        theme: String,
-        osd_duration_ms: u32,
+        visual: VisualCfg,
     },
     ConvertSelection {
         current_layout: u64,
-        show_osd: bool,
-        osd_style: OsdStyle,
-        theme: String,
-        osd_duration_ms: u32,
+        visual: VisualCfg,
+    },
+    ConvertSelectionCase {
+        visual: VisualCfg,
     },
     UpdateLayouts(Arc<LayoutTable>),
 }
@@ -122,6 +125,8 @@ struct HookState {
     ctx_cache: CachedContext,
     last_unknown_hkl: u64,
     last_layout_refresh_ms: u64,
+    shift_solo_armed: bool,
+    last_shift_tap_ms: u64,
 }
 
 impl Drop for HookState {
@@ -137,11 +142,22 @@ impl Drop for HookState {
 fn sync_config_from_disk(st: &mut HookState) {
     let new_cfg = Config::load_from_path(&Config::config_path());
     if let Some(ref t) = st.tray {
-        t.set_paused(!new_cfg.enabled);
+        t.update_status(new_cfg.enabled, st.engine.fixed_count);
     }
     st.engine.reload_config(new_cfg);
     if let Ok(ign) = std::fs::read_to_string(Config::ignore_path()) {
         st.engine.rules.load_ignore_text(&ign);
+    }
+}
+
+fn snapshot_visual(cfg: &Config, show_visual: bool) -> VisualCfg {
+    VisualCfg {
+        show_visual,
+        indicator_style: cfg.indicator_style,
+        osd_style: cfg.osd_style,
+        theme: cfg.theme.clone(),
+        duration_ms: cfg.osd_duration_ms,
+        sound_enabled: cfg.sound_enabled,
     }
 }
 
@@ -191,10 +207,8 @@ fn matches_hotkey(spec: &str, vk: u16, ctrl: bool, alt: bool, shift: bool) -> bo
     target_vk == Some(vk) && need_ctrl == ctrl && need_alt == alt && need_shift == shift
 }
 
-/// Start the Windows native Layo daemon (single-instance, tray icon, hooks, Sonoma bubble OSD).
+/// Start the Windows native Layo daemon (single-instance, tray icon, hooks, 1–2px edge flash + chimes).
 pub fn run_daemon(headless: bool) -> Result<(), String> {
-    // Enable Per-Monitor V2 DPI awareness BEFORE any window/caret/tray/monitor calls so coordinates
-    // and tray icons are razor-sharp and never mispositioned on 125% / 150% / 200% displays!
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
@@ -209,7 +223,12 @@ pub fn run_daemon(headless: bool) -> Result<(), String> {
     let cfg_path = Config::config_path();
     let is_first_launch = !cfg_path.exists();
     if is_first_launch {
-        let _ = Config::default().save_to_path(&cfg_path);
+        let def = Config::default();
+        let _ = def.save_to_path(&cfg_path);
+        // Enable OS autostart immediately on first launch (can be toggled off anytime in Settings -> Основные)
+        if def.start_with_os {
+            let _ = set_autostart(true);
+        }
     }
     let config = Config::load_from_path(&cfg_path);
 
@@ -243,11 +262,8 @@ pub fn run_daemon(headless: bool) -> Result<(), String> {
                         turn_off_caps,
                         from_badge,
                         to_badge,
-                        is_undo,
-                        show_osd,
-                        osd_style,
-                        theme,
-                        osd_duration_ms,
+                        feedback,
+                        visual,
                         learned_ignore,
                     } => {
                         if let Some(tl) = target_layout {
@@ -257,8 +273,19 @@ pub fn run_daemon(headless: bool) -> Result<(), String> {
                             toggle_capslock();
                         }
                         replace_text(backspace_count, &text, delimiter);
-                        if show_osd {
-                            osd.show(&from_badge, &to_badge, is_undo, osd_style, &theme, osd_duration_ms);
+                        if visual.sound_enabled {
+                            play_feedback(feedback);
+                        }
+                        if visual.show_visual {
+                            osd.show(
+                                &from_badge,
+                                &to_badge,
+                                feedback,
+                                visual.indicator_style,
+                                visual.osd_style,
+                                &visual.theme,
+                                visual.duration_ms,
+                            );
                         }
                         if let Some(word) = learned_ignore {
                             let path = Config::ignore_path();
@@ -278,14 +305,22 @@ pub fn run_daemon(headless: bool) -> Result<(), String> {
                         target_layout,
                         from_badge,
                         to_badge,
-                        show_osd,
-                        osd_style,
-                        theme,
-                        osd_duration_ms,
+                        visual,
                     } => {
                         switch_layout(target_layout);
-                        if show_osd {
-                            osd.show(&from_badge, &to_badge, false, osd_style, &theme, osd_duration_ms);
+                        if visual.sound_enabled {
+                            play_feedback(FeedbackKind::LayoutSwitch);
+                        }
+                        if visual.show_visual {
+                            osd.show(
+                                &from_badge,
+                                &to_badge,
+                                FeedbackKind::LayoutSwitch,
+                                visual.indicator_style,
+                                visual.osd_style,
+                                &visual.theme,
+                                visual.duration_ms,
+                            );
                         }
                     }
                     WorkerJob::ImeReplay {
@@ -294,29 +329,63 @@ pub fn run_daemon(headless: bool) -> Result<(), String> {
                         latin_keys,
                         from_badge,
                         to_badge,
-                        show_osd,
-                        osd_style,
-                        theme,
-                        osd_duration_ms,
+                        visual,
                     } => {
                         switch_layout(target_layout);
                         replay_ascii_to_ime(backspace_count, &latin_keys);
-                        if show_osd {
-                            osd.show(&from_badge, &to_badge, false, osd_style, &theme, osd_duration_ms);
+                        if visual.sound_enabled {
+                            play_feedback(FeedbackKind::LayoutSwitch);
+                        }
+                        if visual.show_visual {
+                            osd.show(
+                                &from_badge,
+                                &to_badge,
+                                FeedbackKind::LayoutSwitch,
+                                visual.indicator_style,
+                                visual.osd_style,
+                                &visual.theme,
+                                visual.duration_ms,
+                            );
                         }
                     }
                     WorkerJob::ConvertSelection {
                         current_layout,
-                        show_osd,
-                        osd_style,
-                        theme,
-                        osd_duration_ms,
+                        visual,
                     } => {
                         if let Some((from_b, to_b)) =
                             convert_selected_text(&worker_layouts, current_layout)
                         {
-                            if show_osd {
-                                osd.show(&from_b, &to_b, false, osd_style, &theme, osd_duration_ms);
+                            if visual.sound_enabled {
+                                play_feedback(FeedbackKind::LayoutSwitch);
+                            }
+                            if visual.show_visual {
+                                osd.show(
+                                    &from_b,
+                                    &to_b,
+                                    FeedbackKind::LayoutSwitch,
+                                    visual.indicator_style,
+                                    visual.osd_style,
+                                    &visual.theme,
+                                    visual.duration_ms,
+                                );
+                            }
+                        }
+                    }
+                    WorkerJob::ConvertSelectionCase { visual } => {
+                        if convert_selected_case() {
+                            if visual.sound_enabled {
+                                play_feedback(FeedbackKind::Fix);
+                            }
+                            if visual.show_visual {
+                                osd.show(
+                                    "Aa",
+                                    "Aa",
+                                    FeedbackKind::Fix,
+                                    visual.indicator_style,
+                                    visual.osd_style,
+                                    &visual.theme,
+                                    visual.duration_ms,
+                                );
                             }
                         }
                     }
@@ -332,7 +401,6 @@ pub fn run_daemon(headless: bool) -> Result<(), String> {
             |cmd| {
                 STATE.with(|cell| {
                     if let Some(st) = cell.borrow_mut().as_mut() {
-                        // Sync any recent Settings UI changes first so tray clicks NEVER overwrite fresh config!
                         if poll_reload_event(st.reload_event) {
                             sync_config_from_disk(st);
                         }
@@ -341,7 +409,7 @@ pub fn run_daemon(headless: bool) -> Result<(), String> {
                             CMD_TOGGLE_ENABLED => {
                                 st.engine.config.enabled = !st.engine.config.enabled;
                                 if let Some(ref t) = st.tray {
-                                    t.set_paused(!st.engine.config.enabled);
+                                    t.update_status(st.engine.config.enabled, st.engine.fixed_count);
                                 }
                             }
                             CMD_MODE_AUTO => st.engine.config.mode = SwitchMode::AutoFix,
@@ -375,8 +443,8 @@ pub fn run_daemon(headless: bool) -> Result<(), String> {
                         .unwrap_or(TrayMenuState {
                             enabled: true,
                             mode: SwitchMode::AutoFix,
-                            autostart: false,
-                            ui_lang: "auto".into(),
+                            autostart: true,
+                            ui_lang: "ru".into(),
                             fixed_count: 0,
                         })
                 })
@@ -395,6 +463,8 @@ pub fn run_daemon(headless: bool) -> Result<(), String> {
             ctx_cache: CachedContext::default(),
             last_unknown_hkl: 0,
             last_layout_refresh_ms: 0,
+            shift_solo_armed: false,
+            last_shift_tap_ms: 0,
         });
     });
 
@@ -402,7 +472,6 @@ pub fn run_daemon(headless: bool) -> Result<(), String> {
         spawn_settings_window(0);
     }
 
-    // Trim startup working-set pages so background daemon sits lean under 2 MB RAM!
     trim_memory();
 
     unsafe {
@@ -425,7 +494,6 @@ pub fn run_daemon(headless: bool) -> Result<(), String> {
         }
     }
 
-    // Explicitly drop HookState (removes tray icon cleanly + closes reload_event handle!)
     STATE.with(|cell| {
         *cell.borrow_mut() = None;
     });
@@ -459,6 +527,8 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
             STATE.with(|cell| {
                 if let Some(st) = cell.borrow_mut().as_mut() {
                     st.ctx_cache.checked_at_ms = 0;
+                    st.shift_solo_armed = false;
+                    st.last_shift_tap_ms = 0;
                     st.engine.process_event(InputEvent::MouseClicked);
                 }
             });
@@ -467,11 +537,123 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
     CallNextHookEx(core::ptr::null_mut(), code, wparam, lparam)
 }
 
+fn dispatch_engine_action(
+    st: &mut HookState,
+    action: EngineAction,
+    cur_layout: u64,
+) -> bool {
+    let mut suppress_key = false;
+    match action {
+        EngineAction::None | EngineAction::UndoReplace { .. } => {}
+        EngineAction::AutoReplace {
+            target_layout,
+            backspace_count,
+            replacement,
+            delimiter,
+            from_badge,
+            to_badge,
+            feedback,
+            show_osd,
+        } => {
+            suppress_key = true;
+            if let Some(ref t) = st.tray {
+                t.update_status(st.engine.config.enabled, st.engine.fixed_count);
+            }
+            let _ = st.worker_tx.send(WorkerJob::Replace {
+                target_layout: Some(target_layout),
+                backspace_count,
+                text: replacement,
+                delimiter,
+                turn_off_caps: false,
+                from_badge,
+                to_badge,
+                feedback,
+                visual: snapshot_visual(&st.engine.config, show_osd),
+                learned_ignore: None,
+            });
+        }
+        EngineAction::FixCapsLock {
+            backspace_count,
+            replacement,
+            delimiter,
+            show_osd,
+            ..
+        } => {
+            suppress_key = true;
+            if let Some(ref t) = st.tray {
+                t.update_status(st.engine.config.enabled, st.engine.fixed_count);
+            }
+            let _ = st.worker_tx.send(WorkerJob::Replace {
+                target_layout: None,
+                backspace_count,
+                text: replacement,
+                delimiter,
+                turn_off_caps: true,
+                from_badge: "Aa".into(),
+                to_badge: "Aa".into(),
+                feedback: FeedbackKind::Fix,
+                visual: snapshot_visual(&st.engine.config, show_osd),
+                learned_ignore: None,
+            });
+        }
+        EngineAction::SwitchOnly {
+            target_layout,
+            from_badge,
+            to_badge,
+            show_osd,
+        } => {
+            let _ = st.worker_tx.send(WorkerJob::SwitchOnly {
+                target_layout,
+                from_badge,
+                to_badge,
+                visual: snapshot_visual(&st.engine.config, show_osd),
+            });
+        }
+        EngineAction::ImeReplay {
+            target_layout,
+            backspace_count,
+            latin_keys,
+            from_badge,
+            to_badge,
+            show_osd,
+        } => {
+            suppress_key = true;
+            let _ = st.worker_tx.send(WorkerJob::ImeReplay {
+                target_layout,
+                backspace_count,
+                latin_keys,
+                from_badge,
+                to_badge,
+                visual: snapshot_visual(&st.engine.config, show_osd),
+            });
+        }
+        EngineAction::ConvertSelection => {
+            suppress_key = true;
+            let show = st.engine.config.indicator_style != IndicatorStyle::None
+                && st.engine.config.show_osd;
+            let _ = st.worker_tx.send(WorkerJob::ConvertSelection {
+                current_layout: cur_layout,
+                visual: snapshot_visual(&st.engine.config, show),
+            });
+        }
+        EngineAction::ConvertSelectionCase => {
+            suppress_key = true;
+            let show = st.engine.config.indicator_style != IndicatorStyle::None
+                && st.engine.config.show_osd;
+            let _ = st.worker_tx.send(WorkerJob::ConvertSelectionCase {
+                visual: snapshot_visual(&st.engine.config, show),
+            });
+        }
+    }
+    suppress_key
+}
+
 unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if code < 0 || (wparam as u32 != WM_KEYDOWN && wparam as u32 != WM_SYSKEYDOWN) {
+    if code < 0 {
         return CallNextHookEx(core::ptr::null_mut(), code, wparam, lparam);
     }
 
+    let msg = wparam as u32;
     let kb = &*(lparam as *const KBDLLHOOKSTRUCT);
 
     if kb.dwExtraInfo == LAYO_MAGIC {
@@ -479,11 +661,64 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
     }
 
     let vk = kb.vkCode as u16;
+    let is_shift_vk = matches!(vk, VK_SHIFT | VK_LSHIFT | VK_RSHIFT);
+
+    // Handle Double-Shift tap on WM_KEYUP (only when user opted into `double_shift_switch`)
+    if msg == WM_KEYUP {
+        if is_shift_vk {
+            STATE.with(|cell| {
+                if let Some(st) = cell.borrow_mut().as_mut() {
+                    if st.shift_solo_armed {
+                        st.shift_solo_armed = false;
+                        if st.engine.config.enabled && st.engine.config.double_shift_switch {
+                            let ts = now_ms();
+                            if ts.saturating_sub(st.last_shift_tap_ms) <= 320 {
+                                st.last_shift_tap_ms = 0;
+                                let (_, is_pw, is_game, _) = cached_context(&mut st.ctx_cache, ts);
+                                if !(st.engine.config.pause_in_passwords && is_pw)
+                                    && !(st.engine.config.pause_in_games && is_game)
+                                {
+                                    let cur_layout = foreground_layout();
+                                    if cur_layout != 0 {
+                                        let act = st.engine.process_event(
+                                            InputEvent::ManualConvertPressed {
+                                                current_layout: cur_layout,
+                                                timestamp_ms: ts,
+                                            },
+                                        );
+                                        dispatch_engine_action(st, act, cur_layout);
+                                    }
+                                }
+                            } else {
+                                st.last_shift_tap_ms = ts;
+                            }
+                        }
+                    }
+                }
+            });
+        }
+        return CallNextHookEx(core::ptr::null_mut(), code, wparam, lparam);
+    }
+
+    if msg != WM_KEYDOWN && msg != WM_SYSKEYDOWN {
+        return CallNextHookEx(core::ptr::null_mut(), code, wparam, lparam);
+    }
+
     let sc = kb.scanCode as u16;
     let is_extended = (kb.flags & 0x01) != 0;
 
-    // Never process bare modifier/lock key presses (`LShift` sc=0x2A, `LCtrl` sc=0x1D live inside 0x02..=0x35!):
-    // letting them enter `Engine::KeyDown` pushes phantom keys into the buffer and inflates `backspace_count`!
+    let ctrl_down = (GetAsyncKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0;
+    let alt_down = (GetAsyncKeyState(VK_MENU as i32) as u16 & 0x8000) != 0;
+    let altgr_down = (GetAsyncKeyState(VK_RMENU as i32) as u16 & 0x8000) != 0 && ctrl_down;
+    let win_down = (GetAsyncKeyState(VK_LWIN as i32) as u16 & 0x8000) != 0
+        || (GetAsyncKeyState(VK_RWIN as i32) as u16 & 0x8000) != 0;
+    let shift_down = (GetAsyncKeyState(VK_SHIFT as i32) as u16 & 0x8000) != 0;
+    let caps_on = (GetKeyState(VK_CAPITAL as i32) & 1) != 0;
+
+    let eff_ctrl = ctrl_down && !altgr_down;
+    let eff_alt = alt_down && !altgr_down;
+
+    // Never process bare modifier/lock key presses (`LShift` sc=0x2A, `LCtrl` sc=0x1D live inside 0x02..=0x35!)
     if matches!(
         vk,
         VK_SHIFT
@@ -501,19 +736,21 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
             | VK_NUMLOCK
             | VK_SCROLL
     ) {
+        if is_shift_vk && !eff_ctrl && !eff_alt && !win_down {
+            STATE.with(|cell| {
+                if let Some(st) = cell.borrow_mut().as_mut() {
+                    st.shift_solo_armed = true;
+                }
+            });
+        } else {
+            STATE.with(|cell| {
+                if let Some(st) = cell.borrow_mut().as_mut() {
+                    st.shift_solo_armed = false;
+                }
+            });
+        }
         return CallNextHookEx(core::ptr::null_mut(), code, wparam, lparam);
     }
-
-    let ctrl_down = (GetAsyncKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0;
-    let alt_down = (GetAsyncKeyState(VK_MENU as i32) as u16 & 0x8000) != 0;
-    let altgr_down = (GetAsyncKeyState(VK_RMENU as i32) as u16 & 0x8000) != 0 && ctrl_down;
-    let win_down = (GetAsyncKeyState(VK_LWIN as i32) as u16 & 0x8000) != 0
-        || (GetAsyncKeyState(VK_RWIN as i32) as u16 & 0x8000) != 0;
-    let shift_down = (GetAsyncKeyState(VK_SHIFT as i32) as u16 & 0x8000) != 0;
-    let caps_on = (GetKeyState(VK_CAPITAL as i32) & 1) != 0;
-
-    let eff_ctrl = ctrl_down && !altgr_down;
-    let eff_alt = alt_down && !altgr_down;
 
     let mut suppress_key = false;
 
@@ -522,6 +759,9 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
         let Some(st) = borrow.as_mut() else {
             return;
         };
+
+        // Any non-Shift key cancels a solo Shift tap
+        st.shift_solo_armed = false;
 
         if poll_reload_event(st.reload_event) {
             sync_config_from_disk(st);
@@ -533,7 +773,7 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
         if !win_down && matches_hotkey(&st.engine.config.hotkey_pause, vk, eff_ctrl, eff_alt, shift_down) {
             st.engine.config.enabled = !st.engine.config.enabled;
             if let Some(ref t) = st.tray {
-                t.set_paused(!st.engine.config.enabled);
+                t.update_status(st.engine.config.enabled, st.engine.fixed_count);
             }
             let _ = st.engine.config.save_to_path(&Config::config_path());
             suppress_key = true;
@@ -558,6 +798,9 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
             } = action
             {
                 suppress_key = true;
+                if let Some(ref t) = st.tray {
+                    t.update_status(st.engine.config.enabled, st.engine.fixed_count);
+                }
                 let _ = st.worker_tx.send(WorkerJob::Replace {
                     target_layout: Some(target_layout),
                     backspace_count,
@@ -566,23 +809,41 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
                     turn_off_caps: false,
                     from_badge,
                     to_badge,
-                    is_undo: true,
-                    show_osd,
-                    osd_style: st.engine.config.osd_style,
-                    theme: st.engine.config.theme.clone(),
-                    osd_duration_ms: st.engine.config.osd_duration_ms,
+                    feedback: FeedbackKind::Undo,
+                    visual: snapshot_visual(&st.engine.config, show_osd),
                     learned_ignore,
                 });
                 return;
             }
         }
 
-        // 3. Manual Convert hotkey (configured, default `Ctrl+Shift+Space`, PLUS `Pause` for full keyboards!)
+        // 3. Convert Whole Last Line hotkey (default `Shift+Pause`)
+        let is_convert_line_key = !win_down
+            && matches_hotkey(
+                &st.engine.config.hotkey_convert_line,
+                vk,
+                eff_ctrl,
+                eff_alt,
+                shift_down,
+            );
+
+        // 4. Convert Selected Case hotkey (default `Ctrl+Shift+U`)
+        let is_convert_case_key = !win_down
+            && matches_hotkey(
+                &st.engine.config.hotkey_convert_case,
+                vk,
+                eff_ctrl,
+                eff_alt,
+                shift_down,
+            );
+
+        // 5. Manual Convert hotkey (configured, default `Ctrl+Shift+Space`, PLUS `Pause` for full keyboards!)
         let is_convert_key = !win_down
+            && !is_convert_line_key
             && (matches_hotkey(&st.engine.config.hotkey_convert, vk, eff_ctrl, eff_alt, shift_down)
                 || (!eff_ctrl && !eff_alt && !shift_down && vk == VK_PAUSE));
 
-        if !is_convert_key && (eff_ctrl || eff_alt || win_down) {
+        if !is_convert_key && !is_convert_line_key && !is_convert_case_key && (eff_ctrl || eff_alt || win_down) {
             st.engine.process_event(InputEvent::ResetContext);
             return;
         }
@@ -593,7 +854,6 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
         }
 
         // Dynamic OS layout hot-reload when user adds a new language in Windows Settings
-        // Rate-limited & deduplicated so an unlisted HKL never triggers a per-keystroke reload storm!
         if st.engine.layouts.by_id(cur_layout).is_none()
             && (cur_layout != st.last_unknown_hkl || ts.saturating_sub(st.last_layout_refresh_ms) > 3000)
         {
@@ -611,7 +871,24 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
             let _ = st.worker_tx.send(WorkerJob::UpdateLayouts(arc_tbl));
         }
 
-        let action = if is_convert_key {
+        let action = if is_convert_line_key {
+            let (_, is_pw, _, _) = cached_context(&mut st.ctx_cache, ts);
+            if !st.engine.config.enabled || (st.engine.config.pause_in_passwords && is_pw) {
+                EngineAction::None
+            } else {
+                st.engine.process_event(InputEvent::ConvertLinePressed {
+                    current_layout: cur_layout,
+                    timestamp_ms: ts,
+                })
+            }
+        } else if is_convert_case_key {
+            let (_, is_pw, _, _) = cached_context(&mut st.ctx_cache, ts);
+            if !st.engine.config.enabled || (st.engine.config.pause_in_passwords && is_pw) {
+                EngineAction::None
+            } else {
+                st.engine.process_event(InputEvent::ConvertCasePressed)
+            }
+        } else if is_convert_key {
             let (_, is_pw, _, _) = cached_context(&mut st.ctx_cache, ts);
             if !st.engine.config.enabled || (st.engine.config.pause_in_passwords && is_pw) {
                 EngineAction::None
@@ -640,8 +917,6 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
             if win_changed {
                 st.engine.process_event(InputEvent::ResetContext);
             }
-            // Invalidate password cache on Tab/Enter so tabbing from username -> password field
-            // immediately re-checks `ES_PASSWORD` on the very first keystroke!
             if vk == VK_TAB || vk == VK_RETURN {
                 st.ctx_cache.checked_at_ms = 0;
             }
@@ -676,110 +951,7 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
             EngineAction::None
         };
 
-        let dur = st.engine.config.osd_duration_ms;
-        let style = st.engine.config.osd_style;
-        let theme = st.engine.config.theme.clone();
-
-        match action {
-            EngineAction::None | EngineAction::UndoReplace { .. } => {}
-            EngineAction::AutoReplace {
-                target_layout,
-                backspace_count,
-                replacement,
-                delimiter,
-                from_badge,
-                to_badge,
-                show_osd,
-            } => {
-                suppress_key = true;
-                let _ = st.worker_tx.send(WorkerJob::Replace {
-                    target_layout: Some(target_layout),
-                    backspace_count,
-                    text: replacement,
-                    delimiter,
-                    turn_off_caps: false,
-                    from_badge,
-                    to_badge,
-                    is_undo: false,
-                    show_osd,
-                    osd_style: style,
-                    theme,
-                    osd_duration_ms: dur,
-                    learned_ignore: None,
-                });
-            }
-            EngineAction::FixCapsLock {
-                backspace_count,
-                replacement,
-                delimiter,
-                show_osd,
-                ..
-            } => {
-                suppress_key = true;
-                let _ = st.worker_tx.send(WorkerJob::Replace {
-                    target_layout: None,
-                    backspace_count,
-                    text: replacement,
-                    delimiter,
-                    turn_off_caps: true,
-                    from_badge: "Aa".into(),
-                    to_badge: "Aa".into(),
-                    is_undo: false,
-                    show_osd,
-                    osd_style: style,
-                    theme,
-                    osd_duration_ms: dur,
-                    learned_ignore: None,
-                });
-            }
-            EngineAction::SwitchOnly {
-                target_layout,
-                from_badge,
-                to_badge,
-                show_osd,
-            } => {
-                let _ = st.worker_tx.send(WorkerJob::SwitchOnly {
-                    target_layout,
-                    from_badge,
-                    to_badge,
-                    show_osd,
-                    osd_style: style,
-                    theme,
-                    osd_duration_ms: dur,
-                });
-            }
-            EngineAction::ImeReplay {
-                target_layout,
-                backspace_count,
-                latin_keys,
-                from_badge,
-                to_badge,
-                show_osd,
-            } => {
-                suppress_key = true;
-                let _ = st.worker_tx.send(WorkerJob::ImeReplay {
-                    target_layout,
-                    backspace_count,
-                    latin_keys,
-                    from_badge,
-                    to_badge,
-                    show_osd,
-                    osd_style: style,
-                    theme,
-                    osd_duration_ms: dur,
-                });
-            }
-            EngineAction::ConvertSelection => {
-                suppress_key = true;
-                let _ = st.worker_tx.send(WorkerJob::ConvertSelection {
-                    current_layout: cur_layout,
-                    show_osd: st.engine.config.show_osd,
-                    osd_style: style,
-                    theme,
-                    osd_duration_ms: dur,
-                });
-            }
-        }
+        suppress_key = dispatch_engine_action(st, action, cur_layout);
     });
 
     if suppress_key {

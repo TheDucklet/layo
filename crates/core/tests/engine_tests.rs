@@ -43,7 +43,7 @@ fn build_ru_layout() -> LayoutMap {
     let mut m = LayoutMap::new(2, "ru", ScriptFamily::Cyrillic, false);
     let pairs = [
         (0x02, "1", "!"), (0x05, "4", ";"), (0x07, "6", ":"), (0x08, "7", "?"),
-        (0x0A, "9", "("), (0x0B, "0", ")"), (0x0C, "-", "_"),
+        (0x0A, "9", "("), (0x0B, "0", ")"), (0x0C, "-", "_"), (0x2B, "\\", "/"),
         (0x10, "й", "Й"), (0x11, "ц", "Ц"), (0x12, "у", "У"), (0x13, "к", "К"),
         (0x14, "е", "Е"), (0x15, "н", "Н"), (0x16, "г", "Г"), (0x17, "ш", "Ш"),
         (0x18, "щ", "Щ"), (0x19, "з", "З"), (0x1A, "х", "Х"), (0x1B, "ъ", "Ъ"),
@@ -831,4 +831,237 @@ fn test_v033_contractions_quotes_trailing_punct_modifiers_and_toml() {
     let parsed = Config::parse_toml(toml_sample);
     assert_eq!(parsed.app_rules.len(), 1);
     assert_eq!(parsed.app_rules[0].process_name, "C#.exe");
+}
+
+#[test]
+fn test_v040_urls_autocap_snippets_line_convert_and_section_reset() {
+    use layo_core::config::{IndicatorStyle, Snippet};
+    use layo_core::engine::FeedbackKind;
+
+    let mut cfg = Config::default();
+    assert_eq!(cfg.ui_lang, "ru");
+    assert!(cfg.start_with_os);
+    assert_eq!(cfg.indicator_style, IndicatorStyle::EdgeGlow);
+    assert!(cfg.sound_enabled);
+    assert!(cfg.auto_capitalize);
+
+    cfg.snippets.push(Snippet {
+        trigger: "мирэа".into(),
+        expansion: "ФГБОУ ВО «РТУ МИРЭА»".into(),
+    });
+
+    let reg = registry_for_languages(&["en", "ru"]);
+    let table = LayoutTable::new(vec![build_en_layout(), build_ru_layout()]);
+    let mut engine = Engine::new(cfg, table.clone(), reg);
+
+    // 1. Wrong-layout URLs & domains (both RU `.` key and EN `.`/`ю` key, on Enter and Space!)
+    for (typed, expected) in [
+        ("ццц.нфтвуч.кг", "www.yandex.ru"),
+        ("цццюнфтвучюкг", "www.yandex.ru"),
+        ("нфтвуч.кг", "yandex.ru"),
+        ("нфтвучюкг", "yandex.ru"),
+        ("пщщпду.сщь", "google.com"),
+        ("пшерги.сщь", "github.com"),
+        ("реез://нфтвуч.кг", "http://yandex.ru"),
+        ("реезы://пшерги.сщь", "https://github.com"),
+        ("реезыЖ..пшергиюсщь", "https://github.com"),
+    ] {
+        engine.process_event(InputEvent::ResetContext);
+        let ru_map = engine.layouts.by_id(2).unwrap().clone();
+        for opt_k in ru_map.text_to_keys(typed) {
+            let k = opt_k.unwrap_or_else(|| panic!("unmapped char in {:?}", typed));
+            assert_eq!(
+                engine.process_event(InputEvent::KeyDown {
+                    key: k,
+                    current_layout: 2,
+                    process_name: "chrome.exe".into(),
+                    is_password: false,
+                    is_fullscreen_game: false,
+                    timestamp_ms: 1000,
+                }),
+                EngineAction::None
+            );
+        }
+        match engine.process_event(InputEvent::Delimiter {
+            ch: '\r',
+            current_layout: 2,
+            process_name: "chrome.exe".into(),
+            is_password: false,
+            is_fullscreen_game: false,
+            timestamp_ms: 1050,
+        }) {
+            EngineAction::AutoReplace {
+                replacement,
+                to_badge,
+                delimiter,
+                feedback,
+                ..
+            } => {
+                assert_eq!(replacement, expected, "URL `{}`", typed);
+                assert_eq!(to_badge, "EN");
+                assert_eq!(delimiter, Some('\r'));
+                assert_eq!(feedback, FeedbackKind::LayoutSwitch);
+            }
+            other => panic!("expected URL fix `{}` -> `{}`, got {:?}", typed, expected, other),
+        }
+    }
+
+    // Valid Latin URLs & normal Russian words with `ю` MUST stay untouched!
+    for safe_en in ["www.yandex.ru", "https://github.com", "google.com"] {
+        engine.process_event(InputEvent::ResetContext);
+        assert_eq!(type_word(&mut engine, safe_en, 1), EngineAction::None);
+    }
+    for safe_ru in ["люблю", "меню", "компьютер", "союз", "ключ", "блюдо", "каюта", "приюте"] {
+        engine.process_event(InputEvent::ResetContext);
+        assert_eq!(
+            type_word(&mut engine, safe_ru, 2),
+            EngineAction::None,
+            "RU word `{}` falsely matched as URL!",
+            safe_ru
+        );
+    }
+
+    // 2. Snippets expansion + Ctrl+Z Undo (must NOT add trigger to ignore list!)
+    engine.process_event(InputEvent::ResetContext);
+    match type_word(&mut engine, "мирэа", 2) {
+        EngineAction::AutoReplace {
+            replacement,
+            feedback,
+            ..
+        } => {
+            assert_eq!(replacement, "ФГБОУ ВО «РТУ МИРЭА»");
+            assert_eq!(feedback, FeedbackKind::Fix);
+        }
+        other => panic!("expected snippet expansion, got {:?}", other),
+    }
+    match engine.process_event(InputEvent::UndoPressed { timestamp_ms: 1500 }) {
+        EngineAction::UndoReplace {
+            restore_text,
+            learned_ignore,
+            ..
+        } => {
+            assert_eq!(restore_text, "мирэа ");
+            assert_eq!(learned_ignore, None, "Snippet undo must not blacklist trigger!");
+        }
+        other => panic!("expected UndoReplace for snippet, got {:?}", other),
+    }
+
+    // 3. Auto-Capitalize after `. ` / `! ` / `? `, skipping abbreviations & numbers!
+    engine.process_event(InputEvent::ResetContext);
+    assert_eq!(type_word(&mut engine, "привет.", 2), EngineAction::None);
+    match type_word(&mut engine, "как", 2) {
+        EngineAction::AutoReplace {
+            replacement,
+            feedback,
+            ..
+        } => {
+            assert_eq!(replacement, "Как");
+            assert_eq!(feedback, FeedbackKind::Fix);
+        }
+        other => panic!("expected `привет. как` -> `Как`, got {:?}", other),
+    }
+
+    // After `!` + Space -> capitalizes next word too!
+    engine.process_event(InputEvent::ResetContext);
+    let ru_map = engine.layouts.by_id(2).unwrap().clone();
+    for opt_k in ru_map.text_to_keys("привет!") {
+        engine.process_event(InputEvent::KeyDown {
+            key: opt_k.unwrap(),
+            current_layout: 2,
+            process_name: "Telegram.exe".into(),
+            is_password: false,
+            is_fullscreen_game: false,
+            timestamp_ms: 2000,
+        });
+    }
+    // Space after `!` arms capitalization
+    assert_eq!(
+        engine.process_event(InputEvent::Delimiter {
+            ch: ' ',
+            current_layout: 2,
+            process_name: "Telegram.exe".into(),
+            is_password: false,
+            is_fullscreen_game: false,
+            timestamp_ms: 2020,
+        }),
+        EngineAction::None
+    );
+    match type_word(&mut engine, "супер", 2) {
+        EngineAction::AutoReplace { replacement, .. } => assert_eq!(replacement, "Супер"),
+        other => panic!("expected `привет! супер` -> `Супер`, got {:?}", other),
+    }
+
+    // Abbreviations (`т.`, `др.`, `1.`) and URLs must NOT trigger capitalization!
+    for abbr in ["т.", "др.", "1.", "e.g."] {
+        engine.process_event(InputEvent::ResetContext);
+        let lid = if abbr.is_ascii() { 1 } else { 2 };
+        let _ = type_word(&mut engine, abbr, lid);
+        assert_eq!(
+            type_word(&mut engine, if lid == 1 { "test" } else { "тест" }, lid),
+            EngineAction::None,
+            "Abbreviation `{}` falsely triggered auto-capitalize!",
+            abbr
+        );
+    }
+
+    // 4. Convert Whole Last Line (`Shift+Pause`) converts multiple words at once!
+    engine.process_event(InputEvent::ResetContext);
+    // Simulate ManualOnly mode (e.g. VS Code) where user typed 3 EN-layout words then pressed Shift+Pause
+    for word in ["ghbdtn", "rfr", "ltkf"] {
+        let en_map = engine.layouts.by_id(1).unwrap().clone();
+        for opt_k in en_map.text_to_keys(word) {
+            engine.process_event(InputEvent::KeyDown {
+                key: opt_k.unwrap(),
+                current_layout: 1,
+                process_name: "Code.exe".into(),
+                is_password: false,
+                is_fullscreen_game: false,
+                timestamp_ms: 3000,
+            });
+        }
+        engine.process_event(InputEvent::Delimiter {
+            ch: ' ',
+            current_layout: 1,
+            process_name: "Code.exe".into(),
+            is_password: false,
+            is_fullscreen_game: false,
+            timestamp_ms: 3050,
+        });
+    }
+    match engine.process_event(InputEvent::ConvertLinePressed {
+        current_layout: 1,
+        timestamp_ms: 3100,
+    }) {
+        EngineAction::AutoReplace {
+            replacement,
+            backspace_count,
+            ..
+        } => {
+            assert_eq!(replacement, "привет как дела");
+            assert_eq!(backspace_count, "ghbdtn rfr ltkf ".len());
+        }
+        other => panic!("expected whole line convert `привет как дела`, got {:?}", other),
+    }
+
+    // 5. TOML round-trip with snippets & per-tab `reset_section`
+    let mut c2 = Config::default();
+    c2.snippets.push(Snippet {
+        trigger: "мирэа".into(),
+        expansion: "ФГБОУ ВО «РТУ МИРЭА»".into(),
+    });
+    c2.sound_enabled = false;
+    c2.hotkey_pause = "Ctrl+Alt+X".into();
+    let roundtrip = Config::parse_toml(&c2.to_toml());
+    assert_eq!(roundtrip.snippets.len(), 1);
+    assert_eq!(roundtrip.snippets[0].trigger, "мирэа");
+    assert_eq!(roundtrip.snippets[0].expansion, "ФГБОУ ВО «РТУ МИРЭА»");
+    assert!(!roundtrip.sound_enabled);
+    assert_eq!(roundtrip.hotkey_pause, "Ctrl+Alt+X");
+
+    // Resetting ONLY `"general"` preserves snippets & hotkeys!
+    let mut c3 = roundtrip;
+    c3.reset_section("general");
+    assert!(c3.sound_enabled);
+    assert_eq!(c3.snippets.len(), 1, "General tab reset wiped snippets!");
+    assert_eq!(c3.hotkey_pause, "Ctrl+Alt+X", "General tab reset wiped hotkeys!");
 }

@@ -1,9 +1,10 @@
-//! Real Linux X11 backend for Layo (pure Rust `x11rb`):
-//! - Global non-intrusive keystroke & mouse capture via `XRecord`
-//! - Dynamic XKB group inspection & layout switching via `xkb`
-//! - Atomic Backspace + keysym replacement via `XTest`
-//! - Active window process lookup via `_NET_ACTIVE_WINDOW` + `/proc/<pid>/comm`
-//! - XDG autostart + `SIGUSR1` config hot-reload + clean Wayland session detection
+//! Real Linux X11 + Wayland backend for Layo:
+//! - Wayland sessions (`WAYLAND_DISPLAY` set): pure Rust `evdev` + `/dev/uinput` with automatic
+//!   Polkit (`pkexec`) GUI permission request dialog (`wayland.rs`)
+//! - X11 sessions: pure Rust `x11rb` (`XRecord` global capture + `XKB` group switch + `XTest`)
+//! - XDG autostart + `SIGUSR1` config hot-reload
+
+pub mod wayland;
 
 use layo_core::buffer::KeyStroke;
 use layo_core::config::Config;
@@ -19,13 +20,13 @@ use x11rb::protocol::xkb::{self, ConnectionExt as XkbExt};
 use x11rb::protocol::xproto::{self, ConnectionExt as XprotoExt};
 use x11rb::protocol::xtest::ConnectionExt as XtestExt;
 
-static RELOAD_FLAG: AtomicBool = AtomicBool::new(false);
+pub(crate) static RELOAD_FLAG: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn handle_sigusr1(_sig: libc::c_int) {
     RELOAD_FLAG.store(true, Ordering::Relaxed);
 }
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -38,7 +39,7 @@ fn x11_keycode_to_scancode(kc: u8) -> u16 {
     kc.saturating_sub(8) as u16
 }
 
-fn build_standard_map(group_id: LayoutId, lang: &str) -> LayoutMap {
+pub(crate) fn build_standard_map(group_id: LayoutId, lang: &str) -> LayoutMap {
     let (script, rtl) = script_for_lang(lang);
     let mut m = LayoutMap::new(group_id, lang, script, rtl);
     if lang == "ru" {
@@ -76,8 +77,11 @@ fn build_standard_map(group_id: LayoutId, lang: &str) -> LayoutMap {
     m
 }
 
-/// Query installed XKB keyboard layout groups on Linux X11.
+/// Query installed keyboard layout groups on Linux (Wayland or X11).
 pub fn query_installed_layouts() -> LayoutTable {
+    if std::env::var("WAYLAND_DISPLAY").is_ok() && std::env::var("DISPLAY").is_err() {
+        return wayland::query_wayland_layouts();
+    }
     let mut maps = Vec::new();
     if let Ok((conn, _)) = x11rb::connect(None) {
         if conn.xkb_use_extension(1, 0).ok().and_then(|c| c.reply().ok()).is_some() {
@@ -175,18 +179,18 @@ fn active_x11_process<C: Connection>(
 
 pub fn switch_x11_group<C: Connection>(conn: &C, group: LayoutId) {
     let grp = match group {
-        0 => xkb::Group::ONE,
-        1 => xkb::Group::TWO,
-        2 => xkb::Group::THREE,
-        _ => xkb::Group::FOUR,
+        0 => xkb::Group::M1,
+        1 => xkb::Group::M2,
+        2 => xkb::Group::M3,
+        _ => xkb::Group::M4,
     };
     let _ = conn.xkb_latch_lock_state(
         xkb::ID::USE_CORE_KBD.into(),
-        xkb::ModMask::default(),
-        xkb::ModMask::default(),
+        xproto::ModMask::default(),
+        xproto::ModMask::default(),
         true,
         grp,
-        xkb::ModMask::default(),
+        xproto::ModMask::default(),
         false,
         0,
     );
@@ -271,12 +275,9 @@ pub fn run_daemon(_headless: bool) -> Result<(), String> {
         libc::signal(libc::SIGUSR1, handle_sigusr1 as usize);
     }
 
-    if std::env::var("WAYLAND_DISPLAY").is_ok() && std::env::var("DISPLAY").is_err() {
-        return Err(
-            "Pure Wayland session detected: Wayland blocks global keystroke capture by design. \
-             Run under X11/XWayland or enable an IBus/Fcitx5 bridge."
-                .into(),
-        );
+    // Native Wayland support (`evdev` + `/dev/uinput` + automatic `pkexec` GUI permission prompt)
+    if std::env::var("WAYLAND_DISPLAY").is_ok() {
+        return wayland::run_wayland_daemon();
     }
 
     let (ctrl_conn, screen_num) =

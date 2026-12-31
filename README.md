@@ -2,138 +2,134 @@
 
 <a href="assets/logo-dark.svg#gh-dark-mode-only"><img alt="Layo" src="assets/logo-dark.svg#gh-dark-mode-only" width="180" /></a><a href="assets/logo-light.svg#gh-light-mode-only"><img alt="Layo" src="assets/logo-light.svg#gh-light-mode-only" width="180" /></a>
 
-<p><strong>Ultra-lightweight, 100% offline, cross-platform automatic keyboard layout switcher.</strong></p>
+<p><strong>Сверхлёгкий (~2 МБ RAM), 100% офлайн, кроссплатформенный автоматический переключатель раскладки клавиатуры на Rust.</strong></p>
 
 <p>
-  <strong>🇬🇧 English</strong> &nbsp;·&nbsp; <a href="README.ru.md">🇷🇺 Русский</a>
+  <strong>🇷🇺 Русский</strong> &nbsp;·&nbsp; <a href="README.en.md">🇬🇧 English</a>
 </p>
 
 <p>
   <a href="https://github.com/TheDucklet/layo/releases/latest"><img src="https://img.shields.io/github/v/release/TheDucklet/layo?display_name=tag&color=18181b" alt="Release" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-18181b.svg" alt="MIT License" /></a>
-  <img src="https://img.shields.io/badge/RAM-%3C2%20MB-18181b.svg" alt="RAM < 2 MB" />
+  <img src="https://img.shields.io/badge/RAM-~2%20MB-18181b.svg" alt="RAM ~2 MB" />
   <img src="https://img.shields.io/badge/offline-100%25-18181b.svg" alt="100% Offline" />
-  <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-18181b.svg" alt="Platforms" />
+  <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux%20(X11%20%2B%20Wayland)-18181b.svg" alt="Platforms" />
 </p>
 
 <p>
-  <a href="https://github.com/TheDucklet/layo/releases/latest/download/layo-windows-x86_64.exe"><strong>⬇ Download for Windows (.exe)</strong></a>
+  <a href="https://github.com/TheDucklet/layo/releases/latest/download/layo-windows-x86_64.exe"><strong>⬇ Windows (.exe)</strong></a>
   &nbsp;·&nbsp;
-  <a href="https://github.com/TheDucklet/layo/releases/latest">All Releases &amp; Checksums</a>
+  <a href="https://github.com/TheDucklet/layo/releases/latest/download/layo-macos-arm64"><strong>⬇ macOS (Apple Silicon)</strong></a>
+  &nbsp;·&nbsp;
+  <a href="https://github.com/TheDucklet/layo/releases/latest/download/layo-macos-x86_64"><strong>⬇ macOS (Intel)</strong></a>
+  &nbsp;·&nbsp;
+  <a href="https://github.com/TheDucklet/layo/releases/latest/download/layo-linux-x86_64"><strong>⬇ Linux (X11 + Wayland)</strong></a>
 </p>
 
 <br />
 
-<a href="assets/demo-dark.svg#gh-dark-mode-only"><img alt="Layo Demo" src="assets/demo-dark.svg#gh-dark-mode-only" width="700" /></a><a href="assets/demo-light.svg#gh-light-mode-only"><img alt="Layo Demo" src="assets/demo-light.svg#gh-light-mode-only" width="700" /></a>
+<a href="assets/demo-dark.svg#gh-dark-mode-only"><img alt="Демонстрация Layo" src="assets/demo-dark.svg#gh-dark-mode-only" width="700" /></a><a href="assets/demo-light.svg#gh-light-mode-only"><img alt="Демонстрация Layo" src="assets/demo-light.svg#gh-light-mode-only" width="700" /></a>
 
 </div>
 
 ---
 
-## Why Layo?
+## Зачем нужен Layo?
 
-Forgot to switch your keyboard layout and typed `ghbdtn` instead of `привет`, `sghl` instead of `سلام`, or `dkssud` instead of `안녕`?
+Забыл переключить раскладку и набрал `ghbdtn` вместо `привет`, `ццц.нфтвуч.кг` вместо `www.yandex.ru`, `sghl` вместо `سلام` или `dkssud` вместо `안녕`?
 
-**Layo** catches mistyped layouts in **< 0.1 ms**, switches your OS layout, replaces the word atomically, and flashes a subtle non-intrusive **`EN → RU`** capsule right above your cursor — without bloatware, telemetry, installers bundling unrelated apps, or 50 MB runtimes.
+**Layo** распознаёт ошибочную раскладку за **< 0.1 мс**, сам переключает язык в ОС, атомарно заменяет слово, подсвечивает **1–2 px края экрана** мягкой вспышкой (зелёный — переключение, красный — отмена, белый — правка) и отдаёт короткий приятный **звук (45 мс)** — без телеметрии, навязанных сервисов в установщике и тяжёлых рантаймов на 50+ МБ.
 
-- **~1.5 MB RAM** in active background mode (~530 KB standalone daemon binary, **0% CPU** at idle).
-- **Zero dependencies for end users** — download a single native executable and run. No Rust, .NET, Python, or VC++ Redistributable required.
-- **Dynamic OS Layout Support** — reads physical keymaps directly from your OS (`ToUnicodeEx`, `UCKeyTranslate`, `XKB`) and hot-reloads automatically when you add a new language in OS settings. Ships with **25 compact `LYO2` language models** trained on 50,000-word frequency corpora (Latin, Cyrillic, Arabic/Hebrew/Persian RTL, Greek, Armenian, Georgian, Thai, **Korean Hangul 2-bulsik** syllable composition, and **Chinese Pinyin / Japanese Romaji** native IME handoff). Only your active OS layouts are loaded in memory.
-- **Zero-Blocker UX:**
-  - **Auto-Fix + `Ctrl+Z` / `Cmd+Z` Undo:** Press `Ctrl+Z` (macOS: `Cmd+Z`) right after an auto-switch to revert the word, restore the layout, and automatically add it to your local `ignore.txt`.
-  - **Retroactive 1-Letter Merge:** Forgot layout on a short word like `z ghbdtn` or `f rfr` or `ш ерштл`? As soon as the next word switches, Layo fixes both (`я привет`, `а как`, `i think`).
-  - **Mid-Word / Suffix Edit Guard:** Go back to fix the ending of a word (`адм` + `ин`, `красив` + `ая`) via mouse, arrows, or Backspace — Layo never corrupts the ending.
-  - **Hardware-Verified CapsLock Fix:** Accidentally left CapsLock ON and typed `пРИВЕТ` or `hELLO`? Layo fixes it to `Привет` / `Hello` and turns CapsLock OFF — while intentional mixed-case words like `iPHONE` / `iOS` / `eBay` are 100% untouched.
-  - **Hyphens, Slang & Trailing Punctuation:** Handles hyphenated words (`ult-nj` → `где-то`), everyday chat slang, and both shifted & direct trailing punctuation (`cjukfcty&` or `cjukfcty?` → `согласен?`, `ghbdtn/` → `привет.`, `ghbdtn!` → `привет!`, `(ghbdtn)` → `(привет)`).
-  - **Opt-in Typo Fix & Smart Auto-Hyphen (OFF by default):** Enable in Settings → General for Damerau-Levenshtein-1 slip correction across 15,000+ everyday words (`поробовал` → `попробовал`, `начаьт` → `начать`, `првиет` → `привет`) and closed-class mandatory hyphenation for both spaced and merged forms (`что то` / `чтото` → `что-то`, `где то` / `гдето` → `где-то`, `из за` / `изза` → `из-за`, never touching loose pairs like `супер дупер`).
-  - **Sonoma-Style Micro-Bubble (`EN→RU` or `RU`):** Compact `46×17 px` bubble with soft shadow floating top-right above the replaced word, auto-matching the dark/light background behind your cursor.
-  - **Manual Hotkey (`Ctrl+Shift+Space` or `Pause`):** Convert the last word or any highlighted phrase on demand — works on every laptop without a Pause key.
-  - **4-Signal Gaming & Context Guard:** Automatically pauses (with zero popups!) in exclusive D3D fullscreen, borderless fullscreen, cursor-locked 3D games (`ClipCursor`), Steam/Epic/Riot/Roblox/Battle.net paths, WASD hold-repeats, password fields, and developer apps (`Code.exe`, `WindowsTerminal.exe`, `cmd.exe`).
-- **Localized On-Demand Settings UI:** Automatically matches your OS display language (EN / RU / UK / DE / ES / FR / ZH / AR) with System/Light/Dark theme, instant auto-save, shortcut recorder, and live phrase Test Lab. Click the tray icon (or launch `layo` again) to open; exits completely on close so the daemon retains **0 bytes** of GUI memory.
+- **~2 МБ RAM** в активном фоновом режиме (**0% CPU** в простое).
+- **Никаких зависимостей для пользователя** — один готовый нативный файл. Не нужно ставить Rust, .NET, Python или VC++ Redistributable.
+- **Автозапуск из коробки** — настраивается прямо в самом верху вкладки «Основные» в один клик.
+- **Динамическая поддержка любых раскладок ОС** — программа сама считывает таблицу клавиш напрямую из ОС (`ToUnicodeEx`, `UCKeyTranslate`, `XKB`, `evdev`) и автоматически подхватывает новые языки без перезапуска. Встроено **25 компактных `LYO2`-моделей**, обученных на 50 000-словных корпусах (латиница, кириллица, арабский/иврит/фарси RTL, греческий, армянский, грузинский, тайский, **корейский Hangul 2-bulsik**, **китайский Pinyin и японский Romaji**). В памяти активны только раскладки, реально установленные в твоей ОС.
+- **Умные функции набора без ложных срабатываний:**
+  - **Автоисправление URL и доменов в неверной раскладке:** `ццц.нфтвуч.кг` / `цццюнфтвучюкг` → `www.yandex.ru`, `пщщпду.сщь` → `google.com`, `пшерги.сщь` → `github.com`, `реезы://пшерги.сщь` → `https://github.com` прямо по `Enter` или `Пробелу` (валидные латинские URL никогда не трогаются).
+  - **Заглавная буква после точки с пробелом:** автоматически делает заглавной первую букву после `. `, `! `, `? ` (`привет. как` → `привет. Как`), аккуратно пропуская сокращения (`т.д.`, `г.`, `др.`, `e.g.`), списки (`1. `) и домены.
+  - **Сокращения (Сниппеты / Автотекст):** собственная вкладка в настройках — вбиваешь `мирэа` → `ФГБОУ ВО «РТУ МИРЭА»`, и фраза разворачивается по пробелу или Enter (отмена по `Ctrl+Z` без поломки сниппета).
+  - **Подсветка краёв экрана (1–2 px) + короткий приятный звук:** заметно боковым зрением, не загораживает текст; в настройках можно переключиться на плавающий баббл в стиле macOS Sonoma, включить оба варианта сразу или отключить звук.
+  - **Отмена по `Ctrl+Z` (`Cmd+Z` на macOS):** мгновенно возвращает слово и раскладку и автоматически запоминает слово в локальный `ignore.txt`.
+  - **Учёт 1-буквенных слов (`z ghbdtn` → `я привет`):** если перед переключённым словом было `z`, `f`, `d`, `ш`, Layo исправит оба слова сразу (`я привет`, `а как`, `i think`).
+  - **Перевод всей последней строки (`Shift+Pause`) и смена регистра выделенного (`Ctrl+Shift+U`):** как в Mahou и Punto Switcher — можно перевести до 8 слов назад без выделения, сменить регистр `привет → ПРИВЕТ → Привет` или включить **двойной Shift** в настройках хоткеев.
+  - **Защита дописывания окончаний:** возврат мышью, стрелками или `Backspace` в конец слова (`адм` + `ин`, `красив` + `ая`) никогда не портит дописанное окончание.
+  - **Умный фикс случайного CapsLock:** `пРИВЕТ` / `hELLO` → `Привет` / `Hello` с выключением CapsLock, при этом `iPHONE` / `iOS` / `eBay` с выключенным CapsLock никогда не трогаются.
+  - **Опционально (Настройки → Основные):** исправление опечаток (`поробовал` → `попробовал`, `начаьт` → `начать`, `првиет` → `привет`) и обязательный авто-дефис (`что то` / `чтото` → `что-то`, `где то` → `где-то`).
+  - **4-уровневая защита в играх и паролях + красивый выбор приложений:** автоматическая пауза в играх (D3D, borderless, `ClipCursor`, Steam/Epic/Riot/Roblox/Battle.net), полях паролей и IDE; в правилах приложений системные утилиты Windows автоматически отфильтрованы.
+- **Окно настроек по запросу (русский по умолчанию + EN и ещё 7 языков):** зелёные/серые тумблеры, живой выбор запущенных приложений, раздельный сброс текущей вкладки и глобальный сброс настроек, Тест-лаборатория. При закрытии процесс полностью выгружается (**0 байт** в RAM демона).
 
-> **Platform Support:** **Windows** (`WH_KEYBOARD_LL` + lazy MSAA caret + Sonoma Bubble OSD + High-DPI tray + Settings UI), **macOS** (`CGEventTap` + Carbon `TIS`/`UCKeyTranslate` + `Cmd+Z` + `IsSecureEventInputEnabled`), and **Linux X11** (`XRecord` + `XKB` + `XTest` + `Ctrl+Z`). *(Wayland blocks global keystroke sniffing by design; use XWayland/X11.)*
-
----
-
-## Comparison
-
-| Feature | **Layo** | Punto Switcher | Mahou | XNeur |
-| :--- | :---: | :---: | :---: | :---: |
-| **Open Source (MIT)** | ✅ | ❌ | ✅ | ✅ |
-| **Zero Telemetry / 100% Offline** | ✅ | ❌ | ✅ | ✅ |
-| **No Bundled Bloatware** | ✅ | ❌ | ✅ | ✅ |
-| **Background RAM** | **~1.5 MB** | ~25–60 MB | ~25–50 MB | ~15–30 MB |
-| **Cross-Platform (Win / macOS / Linux)** | ✅ | Win / macOS | Windows only | Linux X11 only |
-| **25+ Languages (incl. RTL, Hangul, CJK)** | ✅ | Limited | Manual | Limited |
-| **Floating Cursor Capsule (`EN → RU`)** | ✅ | ❌ | ❌ | ❌ |
+> **Поддержка платформ:**
+> - **Windows:** `WH_KEYBOARD_LL` + 1–2 px подсветка краёв / Sonoma-баббл + синтезированный звук + High-DPI трей + Settings UI.
+> - **macOS (Apple Silicon & Intel):** `CGEventTap` + Carbon `TIS`/`UCKeyTranslate` + `Cmd+Z` + `IsSecureEventInputEnabled` + LaunchAgent.
+> - **Linux (X11 + Wayland):** X11 (`XRecord` + `XKB` + `XTest`) и нативный **Wayland** (`evdev` + `/dev/uinput`) с автоматическим графическим запросом прав через **Polkit (`pkexec`)**.
 
 ---
 
-## Installation
+## Сравнение с аналогами на Windows
 
-### Download Pre-built Binaries (No Rust Required)
+| Параметр | **Layo** | Punto Switcher | Caramba Switcher | Mahou | EveryLang |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **Open Source (MIT)** | ✅ | ❌ | ❌ | ✅ | ❌ |
+| **100% офлайн / без телеметрии** | ✅ | ❌ | ❌ | ✅ | ⚠️ |
+| **Без навязанного софта и подписок** | ✅ | ❌ | ❌ (Pro) | ✅ | ❌ (Pro) |
+| **Потребление RAM в фоне** | **~2 МБ** | ~25–60 МБ | ~20–40 МБ | ~25–50 МБ | ~40–90 МБ |
+| **Windows / macOS / Linux (X11 + Wayland)** | ✅ | Win / macOS | Win / macOS | Только Win | Только Win |
+| **Сокращения (сниппеты) + авто-заглавная + URL** | ✅ | Частично | ❌ | Сниппеты | Частично |
+| **Подсветка краёв (1–2 px) + звук 45 мс** | ✅ | Звук | ❌ | Звук / флаг | Звук |
 
-Grab the latest standalone binary for your OS from [**GitHub Releases**](https://github.com/TheDucklet/layo/releases):
+---
 
-- **Windows (`x86_64`):** Download `layo-windows-x86_64.exe` and double-click — it sits quietly in your system tray.
-- **macOS (`arm64` / `x86_64`):** Download `layo-macos-arm64` (Apple Silicon) or `layo-macos-x86_64`, grant Accessibility permission once, and run.
-- **Linux (`x86_64`):** Download `layo-linux-x86_64` (`chmod +x layo-linux-x86_64 && ./layo-linux-x86_64`).
+## Установка
 
-### CLI Flags
+### Готовые сборки (Rust НЕ нужен)
+
+Скачай готовый автономный файл для своей ОС из раздела [**GitHub Releases**](https://github.com/TheDucklet/layo/releases/latest):
+
+- **Windows (`x86_64`):** скачай `layo-windows-x86_64.exe` и запусти — откроются настройки, включится автозапуск и появится иконка **L** в трее.
+- **macOS (`arm64` / `x86_64`):** скачай `layo-macos-arm64` (Apple Silicon) или `layo-macos-x86_64`, выдай разрешение *Accessibility* один раз и запускай.
+- **Linux (`x86_64`, X11 + Wayland):** скачай `layo-linux-x86_64` (`chmod +x layo-linux-x86_64 && ./layo-linux-x86_64`). На Wayland при первом запуске Layo сам покажет системное окно запроса прав (`pkexec`).
+
+### Аргументы командной строки
 
 ```bash
-layo                   # Start background daemon with system tray
-layo --headless        # Start background daemon without tray icon
-layo --settings        # Open on-demand Settings window (exits on close)
-layo --layouts         # Inspect detected OS keyboard layouts
-layo --check-word TEXT # Test detection on a word using live OS layouts
+layo                   # Запуск фонового демона с иконкой в трее
+layo --headless        # Запуск демона без иконки в трее
+layo --settings        # Открыть окно настроек (выгружается при закрытии)
+layo --layouts         # Показать найденные раскладки клавиатуры ОС
+layo --check-word TEXT # Проверить определение языка на конкретном слове
 ```
 
 ---
 
-## Security & Privacy ("Is this a keylogger?")
+## Безопасность и приватность («Это не кейлоггер?»)
 
-Any software that observes keyboard events deserves strict scrutiny. Layo is engineered to be **provably safe**:
+Любая утилита, работающая с клавиатурой, должна быть прозрачной. Layo спроектирован так, чтобы его приватность можно было **проверить по коду**:
 
-1. **Zero Network Code:** `layo-core` has **zero** external dependencies, and neither the core nor the daemon links any HTTP/TCP/UDP crate. Verify directly in [`Cargo.toml`](Cargo.toml).
-2. **Zero Disk Persistence of Keystrokes:** Typed physical keys live only in a fixed 64-slot stack buffer (`[KeyStroke; 64]`) and are overwritten via volatile memory writes (`crates/core/src/wipe.rs`) on every word boundary, mouse click, window switch, or password field.
-3. **Password Field Protection:** Automatically detects secure inputs (`ES_PASSWORD` on Windows, `IsSecureEventInputEnabled()` on macOS) and immediately wipes the buffer.
-4. **Reproducible CI Releases:** Every release binary is compiled directly from public source on GitHub Actions with `SHA256SUMS.txt`.
-
----
-
-## Architecture
-
-```text
-crates/
-├── core/         # Platform-independent engine (0 deps): KeyBuffer, LayoutTable, LYO2 N-grams, Hangul, CJK FSM
-├── platform/     # OS backends: Windows (Win32 hooks/OSD/tray), macOS (CGEventTap/TIS), Linux (X11/Wayland)
-├── settings-ui/  # Isolated on-demand Settings window (runs only on --settings, 0 daemon RAM)
-└── app/          # Thin binary entrypoint
-tools/
-└── build_lang_packs.py  # Offline compiler generating 25 compact binary LYO2 .lang models (read-only .rdata, 0 B Private RAM)
-```
+1. **Ноль сетевого кода:** у ядра `layo-core` нет внешних зависимостей, а в демоне нет ни одного сетевого крейта (HTTP/TCP/UDP) — легко проверить в [`Cargo.toml`](Cargo.toml).
+2. **Нажатия никогда не пишутся на диск:** физические клавиши хранятся только в фиксированном буфере `[KeyStroke; 64]` на стеке и принудительно зануляются в памяти (`crates/core/src/wipe.rs`) после каждого слова, клика мыши, смены окна или поля пароля.
+3. **Защита полей паролей:** автоматический обход защищённых полей (`ES_PASSWORD` в Windows, `IsSecureEventInputEnabled()` в macOS).
+4. **Прозрачные сборки в CI:** все релизы компилируются напрямую из открытого кода в GitHub Actions с контрольными суммами `SHA256SUMS.txt`.
 
 ---
 
-## Building from Source (Developers)
+## Сборка из исходников (для разработчиков)
 
 ```bash
 git clone https://github.com/TheDucklet/layo.git
 cd layo
 
-# Run unit tests (EN/RU/DE/AR/HE/KO/CJK + anti-false-positive & safety checks)
-cargo test -p layo-core
+# Запуск юнит-тестов
+cargo test --workspace
 
-# Build minimal standalone daemon (~530 KB on Windows)
+# Минимальный фоновый демон без UI
 cargo build --release -p layo --no-default-features
 
-# Build full binary with on-demand Settings UI
+# Полная сборка с окном настроек по запросу
 cargo build --release -p layo
 ```
 
 ---
 
-## License
+## Лицензия
 
 MIT © [Nikita (TheDucklet)](https://github.com/TheDucklet)

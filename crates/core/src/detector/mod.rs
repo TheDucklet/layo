@@ -93,6 +93,14 @@ pub fn detect_wrong_layout(
         return DetectionResult::KeepCurrent;
     }
 
+    // 0. Wrong-layout URL / domain detector BEFORE `should_ignore_token`:
+    //    Catches `ццц.нфтвуч.кг`, `цццюнфтвучюкг` -> `www.yandex.ru`, `нфтвуч.кг` -> `yandex.ru`,
+    //    `пщщпду.сщь` -> `google.com`, `пшеруи.сщь` -> `github.com`, `реезы://пшеруи.сщь` -> `https://github.com`,
+    //    while leaving valid Latin URLs (`www.yandex.ru`, `https://github.com`) 100% untouched!
+    if let Some(url_hit) = detect_wrong_layout_url(keys, cur_map, &cur_raw, table, models) {
+        return url_hit;
+    }
+
     // Fast pre-filter on URLs, code identifiers, numbers, short acronyms (never bypassed!)
     if filter::should_ignore_token(&cur_raw) {
         return DetectionResult::KeepCurrent;
@@ -395,4 +403,167 @@ fn eval_candidate(word: &str, layout: &LayoutMap, models: &ModelRegistry<'_>) ->
             char_len: word.chars().count(),
         }
     }
+}
+
+/// Known real-world top-level domains for detecting wrong-layout URLs/domains
+/// (e.g. `ццц.нфтвуч.кг` / `цццюнфтвучюкг` -> `www.yandex.ru`, `пщщпду.сщь` -> `google.com`).
+const KNOWN_URL_TLDS: &[&str] = &[
+    "ru", "com", "org", "net", "io", "dev", "me", "su", "ua", "by", "kz", "gg", "tv", "ai",
+    "app", "xyz", "co", "info", "edu", "gov", "pro", "biz", "uk", "de", "fr", "es", "it", "nl",
+    "pl", "cz", "jp", "kr", "cn", "online", "site", "store", "tech", "cloud", "club", "top",
+    "live", "space", "news", "shop", "work", "cc", "to", "ly", "be", "ch", "ca", "au", "in",
+    "br", "eu", "fm", "am", "im", "sh", "rs", "so", "vc",
+];
+
+fn detect_wrong_layout_url(
+    keys: &[KeyStroke],
+    cur_map: &LayoutMap,
+    cur_raw: &str,
+    table: &LayoutTable,
+    models: &ModelRegistry<'_>,
+) -> Option<DetectionResult> {
+    // Only trigger when typing in a non-Latin layout AND the buffer has at least one non-ASCII letter
+    // (guarantees valid Latin URLs like `www.yandex.ru` or `127.0.0.1` are NEVER touched!).
+    if cur_map.script == ScriptFamily::Latin
+        || keys.len() < 4
+        || !cur_raw.chars().any(|c| c.is_alphabetic() && !c.is_ascii())
+    {
+        return None;
+    }
+
+    let lat_map = table
+        .by_lang("en")
+        .or_else(|| {
+            table
+                .layouts
+                .iter()
+                .find(|l| l.script == ScriptFamily::Latin)
+        })?;
+
+    let mut latin = String::with_capacity(keys.len() + 2);
+    for &k in keys {
+        let cur_ch = cur_map.map_key(k);
+        let lat_ch = lat_map.map_key(k);
+        if cur_ch == "." {
+            latin.push('.');
+        } else if cur_ch == ":" {
+            latin.push(':');
+        } else if cur_ch == "/" {
+            latin.push('/');
+        } else if lat_ch == "." {
+            latin.push('.');
+        } else if !lat_ch.is_empty() {
+            latin.push_str(lat_ch);
+        } else if !cur_ch.is_empty() {
+            latin.push_str(cur_ch);
+        }
+    }
+
+    // Normalize wrong-layout protocol slashes typed via RU `.` (`0x35` -> `.` in RU, `/` in EN):
+    // e.g. `реезыЖ..пшеруиюсщь` -> `https:..github.com` -> `https://github.com`!
+    let lower_init = latin.to_ascii_lowercase();
+    for proto in ["https", "http", "ftp"] {
+        let bad = format!("{}:..", proto);
+        if lower_init.starts_with(&bad) {
+            latin = format!("{}://{}", &latin[..proto.len()], &latin[bad.len()..]);
+            break;
+        }
+    }
+
+    // Split optional trailing sentence punctuation (`,`, `;`, `!`, `?`, `)`)
+    let trimmed_end = latin.trim_end_matches(|c: char| matches!(c, ',' | ';' | '!' | '?' | ')'));
+    let trailing_suffix = latin[trimmed_end.len()..].to_string();
+    let candidate = trimmed_end;
+    let low = candidate.to_ascii_lowercase();
+
+    if !is_valid_latin_url_or_domain(&low) {
+        return None;
+    }
+
+    // Extra anti-false-positive guard: if the raw input had NO literal `.`, `:`, or `/`
+    // (i.e. all dots came from a letter key like RU `ю`), never convert a real valid native word!
+    let cur_has_url_punct = cur_raw.contains('.') || cur_raw.contains(':') || cur_raw.contains('/');
+    if !cur_has_url_punct {
+        let cur_eval = eval_candidate(cur_raw, cur_map, models);
+        if cur_eval.is_short_word_hit || (cur_eval.unseen_trigrams == 0 && cur_eval.score > 8.0) {
+            return None;
+        }
+    }
+
+    Some(DetectionResult::SwitchLayout {
+        target_layout: lat_map.id,
+        target_lang: lat_map.lang_code.clone(),
+        target_badge: lat_map.badge.clone(),
+        replacement: candidate.to_string(),
+        trailing_suffix,
+        confidence: 50.0,
+    })
+}
+
+fn is_valid_latin_url_or_domain(low: &str) -> bool {
+    // 1. Explicit protocol prefix (`http://...`, `https://...`, `ftp://...`)
+    for prefix in ["https://", "http://", "ftp://"] {
+        if let Some(rest) = low.strip_prefix(prefix) {
+            let host = rest.split('/').next().unwrap_or("");
+            return host.len() >= 3
+                && host.contains('.')
+                && host
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b':');
+        }
+    }
+
+    // 2. `www.<host>` (e.g. `www.yandex.ru`, `www.ya.ru`, `www.google.com/search`)
+    if let Some(rest) = low.strip_prefix("www.") {
+        let host = rest.split('/').next().unwrap_or("");
+        return host.len() >= 2
+            && host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+            && !host.starts_with('.')
+            && !host.ends_with('.')
+            && !host.contains("..");
+    }
+
+    // 3. Bare domain (`yandex.ru`, `google.com`, `github.com/TheDucklet/layo`, `t.me/channel`)
+    let (host, path) = match low.split_once('/') {
+        Some((h, p)) => (h, Some(p)),
+        None => (low, None),
+    };
+    if let Some(p) = path {
+        if !p.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(b, b'/' | b'-' | b'_' | b'.' | b'~' | b'%' | b'+' | b'=')
+        }) {
+            return false;
+        }
+    }
+
+    let Some((before_tld, tld)) = host.rsplit_once('.') else {
+        return false;
+    };
+    if before_tld.is_empty() || before_tld.starts_with('.') || before_tld.ends_with('.') {
+        return false;
+    }
+    if before_tld.contains("..") {
+        return false;
+    }
+    // Check host labels are strictly valid ASCII hostname chars
+    if !before_tld
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+    {
+        return false;
+    }
+    // Require at least 2 chars before TLD unless it's a famous 1-char domain like `t.me` / `x.com` / `g.co`
+    let is_single_char_famous = before_tld.len() == 1
+        && matches!((before_tld, tld), ("t", "me") | ("x", "com") | ("g", "co") | ("ya", "ru"));
+    if before_tld.len() < 2 && !is_single_char_famous {
+        return false;
+    }
+    if before_tld.starts_with('-') || before_tld.ends_with('-') {
+        return false;
+    }
+
+    KNOWN_URL_TLDS.contains(&tld)
 }

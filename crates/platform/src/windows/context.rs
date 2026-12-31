@@ -5,7 +5,7 @@ use crate::CaretRect;
 use crate::windows::layout::langid_to_iso639;
 use core::ffi::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use windows_sys::Win32::Foundation::{CloseHandle, HWND, POINT, RECT};
+use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT};
 use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
 use windows_sys::Win32::Graphics::Gdi::{
     ClientToScreen, GetDC, GetMonitorInfoW, GetPixel, MonitorFromPoint, MonitorFromWindow,
@@ -23,10 +23,10 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_RUNNING_D3D_FULL_SCREEN};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetClipCursor, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo,
-    GetSystemMetrics, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsZoomed,
-    SetForegroundWindow, ShowWindow, GUITHREADINFO, GWL_STYLE, SM_CXVIRTUALSCREEN,
-    SM_CYVIRTUALSCREEN, SW_RESTORE, WS_CAPTION, WS_THICKFRAME,
+    EnumWindows, FindWindowW, GetClipCursor, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo,
+    GetSystemMetrics, GetWindowLongW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
+    IsIconic, IsWindowVisible, IsZoomed, SetForegroundWindow, ShowWindow, GUITHREADINFO, GWL_STYLE,
+    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SW_RESTORE, WS_CAPTION, WS_THICKFRAME,
 };
 
 const ES_PASSWORD: i32 = 0x0020;
@@ -521,10 +521,149 @@ pub fn clamp_to_monitor_anchored(
         mi.cbSize = core::mem::size_of::<MONITORINFO>() as u32;
         if GetMonitorInfoW(hmon, &mut mi) != 0 {
             let wa = mi.rcWork;
-            let cx = x.clamp(wa.left + 4, (wa.right - w - 4).max(wa.left + 4));
+        let cx = x.clamp(wa.left + 4, (wa.right - w - 4).max(wa.left + 4));
             let cy = y.clamp(wa.top + 4, (wa.bottom - h - 4).max(wa.top + 4));
             return (cx, cy);
         }
         (x, y)
+    }
+}
+
+/// Enumerate currently running visible user desktop applications as `(FriendlyName, exe_name)`,
+/// strictly excluding Windows system utilities (`System32`, `SysWOW64`, `SystemApps`, `explorer`,
+/// `svchost`, `RuntimeBroker`, `SearchHost`, etc.) so typing `win` shows real user apps (like Word
+/// or Windows Terminal), never OS background junk!
+pub fn enumerate_user_apps() -> Vec<(String, String)> {
+    use std::collections::HashMap;
+
+    unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> i32 {
+        if IsWindowVisible(hwnd) == 0 {
+            return 1;
+        }
+        let mut title_buf = [0u16; 256];
+        let tlen = GetWindowTextW(hwnd, title_buf.as_mut_ptr(), title_buf.len() as i32);
+        if tlen <= 0 {
+            return 1;
+        }
+
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        let (exe_name, full_lower) = process_info_for_pid(pid);
+        if exe_name.is_empty() {
+            return 1;
+        }
+
+        let exe_low = exe_name.to_ascii_lowercase();
+
+        // Exclude Windows OS system utilities & background hosts
+        let is_win_sys_dir = full_lower.contains("\\windows\\system32\\")
+            || full_lower.contains("\\windows\\syswow64\\")
+            || full_lower.contains("\\windows\\systemapps\\")
+            || full_lower.contains("\\windows\\immersivecontrolpanel\\")
+            || full_lower.contains("\\windows\\winsxs\\");
+        if is_win_sys_dir {
+            return 1;
+        }
+
+        if matches!(
+            exe_low.as_str(),
+            "explorer.exe"
+                | "layo.exe"
+                | "searchhost.exe"
+                | "searchapp.exe"
+                | "startmenuexperiencehost.exe"
+                | "shellexperiencehost.exe"
+                | "textinputhost.exe"
+                | "applicationframehost.exe"
+                | "runtimebroker.exe"
+                | "lockapp.exe"
+                | "systemsettings.exe"
+                | "taskmgr.exe"
+                | "dwm.exe"
+                | "ctfmon.exe"
+                | "sihost.exe"
+                | "svchost.exe"
+                | "dllhost.exe"
+                | "conhost.exe"
+                | "widgetservice.exe"
+                | "widgets.exe"
+                | "phoneexperiencehost.exe"
+                | "securityhealthsystray.exe"
+                | "nvidia overlay.exe"
+                | "gamebar.exe"
+        ) {
+            return 1;
+        }
+
+        let raw_title = String::from_utf16_lossy(&title_buf[..tlen as usize]);
+        let clean_name = friendly_app_label(&exe_name, &raw_title);
+        let map = &mut *(lparam as *mut HashMap<String, (String, String)>);
+        map.entry(exe_low).or_insert((clean_name, exe_name));
+        1
+    }
+
+    let mut found: HashMap<String, (String, String)> = HashMap::new();
+    unsafe {
+        EnumWindows(Some(enum_cb), &mut found as *mut _ as LPARAM);
+    }
+    let mut list: Vec<(String, String)> = found.into_values().collect();
+    list.sort_by(|a, b| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()));
+    list
+}
+
+fn friendly_app_label(exe_name: &str, window_title: &str) -> String {
+    let low = exe_name.to_ascii_lowercase();
+    match low.as_str() {
+        "chrome.exe" => return "Google Chrome".into(),
+        "msedge.exe" => return "Microsoft Edge".into(),
+        "firefox.exe" => return "Mozilla Firefox".into(),
+        "brave.exe" => return "Brave Browser".into(),
+        "opera.exe" => return "Opera".into(),
+        "vivaldi.exe" => return "Vivaldi".into(),
+        "browser.exe" => return "Yandex Browser".into(),
+        "telegram.exe" => return "Telegram".into(),
+        "discord.exe" => return "Discord".into(),
+        "code.exe" => return "Visual Studio Code".into(),
+        "cursor.exe" => return "Cursor".into(),
+        "windowsterminal.exe" => return "Windows Terminal".into(),
+        "winword.exe" => return "Microsoft Word".into(),
+        "excel.exe" => return "Microsoft Excel".into(),
+        "powerpnt.exe" => return "Microsoft PowerPoint".into(),
+        "outlook.exe" | "olk.exe" => return "Microsoft Outlook".into(),
+        "obsidian.exe" => return "Obsidian".into(),
+        "notion.exe" => return "Notion".into(),
+        "slack.exe" => return "Slack".into(),
+        "spotify.exe" => return "Spotify".into(),
+        "steam.exe" => return "Steam".into(),
+        "notepad.exe" => return "Notepad".into(),
+        "notepad++.exe" => return "Notepad++".into(),
+        "idea64.exe" => return "IntelliJ IDEA".into(),
+        "pycharm64.exe" => return "PyCharm".into(),
+        "clion64.exe" => return "CLion".into(),
+        "webstorm64.exe" => return "WebStorm".into(),
+        "rider64.exe" => return "JetBrains Rider".into(),
+        "figma.exe" => return "Figma".into(),
+        "blender.exe" => return "Blender".into(),
+        "obs64.exe" => return "OBS Studio".into(),
+        "vlc.exe" => return "VLC Media Player".into(),
+        "postman.exe" => return "Postman".into(),
+        _ => {}
+    }
+
+    // Derive a neat label from exe stem or trailing window title segment
+    let stem = exe_name
+        .strip_suffix(".exe")
+        .or_else(|| exe_name.strip_suffix(".EXE"))
+        .unwrap_or(exe_name);
+    let candidate = window_title
+        .rsplit(" - ")
+        .next()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.chars().count() <= 28)
+        .unwrap_or(stem);
+    let mut chars = candidate.chars();
+    match chars.next() {
+        Some(c) => format!("{}{}", c.to_uppercase(), chars.as_str()),
+        None => exe_name.to_string(),
     }
 }

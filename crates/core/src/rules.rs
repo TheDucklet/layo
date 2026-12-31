@@ -49,6 +49,9 @@ pub struct UndoRecord {
     pub from_badge: String,
     pub to_layout: LayoutId,
     pub to_badge: String,
+    /// True when this replacement came from a user snippet/auto-capitalize so Undo
+    /// restores the text without permanently adding the word to `ignore.txt`.
+    pub skip_learn_ignore: bool,
     pub timestamp_ms: u64,
 }
 

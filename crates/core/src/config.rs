@@ -30,9 +30,9 @@ impl OsdPosition {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OsdStyle {
-    /// Compact Sonoma-style bubble showing `EN→RU` (~48×18 px).
+    /// Compact Sonoma-style bubble showing `EN→RU` (~46×17 px).
     Compact,
-    /// Ultra-minimal bubble showing only target language `RU` (~28×18 px).
+    /// Ultra-minimal bubble showing only target language `RU` (~28×17 px).
     Micro,
 }
 
@@ -52,19 +52,74 @@ impl OsdStyle {
     }
 }
 
+/// Visual indicator style triggered on layout switch / fix / undo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IndicatorStyle {
+    /// Crisp 1–2px ambient flash along the edges of the active monitor (default in v0.4).
+    EdgeGlow,
+    /// Compact floating Sonoma-style bubble above the cursor.
+    Bubble,
+    /// Both edge flash and floating bubble.
+    Both,
+    /// No visual indicator.
+    None,
+}
+
+impl IndicatorStyle {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            IndicatorStyle::EdgeGlow => "edge_glow",
+            IndicatorStyle::Bubble => "bubble",
+            IndicatorStyle::Both => "both",
+            IndicatorStyle::None => "none",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "bubble" => IndicatorStyle::Bubble,
+            "both" => IndicatorStyle::Both,
+            "none" | "off" => IndicatorStyle::None,
+            _ => IndicatorStyle::EdgeGlow,
+        }
+    }
+
+    pub fn uses_edge_glow(self) -> bool {
+        matches!(self, IndicatorStyle::EdgeGlow | IndicatorStyle::Both)
+    }
+
+    pub fn uses_bubble(self) -> bool {
+        matches!(self, IndicatorStyle::Bubble | IndicatorStyle::Both)
+    }
+}
+
+/// User-defined text abbreviation / snippet (`мирэа` -> `ФГБОУ ВО «РТУ МИРЭА»`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Snippet {
+    pub trigger: String,
+    pub expansion: String,
+}
+
 #[derive(Clone, Debug)]
 pub struct Config {
     pub enabled: bool,
     pub mode: SwitchMode,
     pub sensitivity: f32,
-    /// UI language: `"auto"` (detect from OS) or `"en"`, `"ru"`, `"uk"`, `"de"`, `"es"`, `"fr"`, `"zh"`, `"ar"`.
+    /// UI language: `"ru"` (default), `"en"`, `"auto"`, `"uk"`, `"de"`, `"es"`, `"fr"`, `"zh"`, `"ar"`.
     pub ui_lang: String,
-    /// UI & Bubble theme: `"system"` (auto-detects OS & app background), `"light"`, or `"dark"`.
+    /// UI & Bubble theme: `"system"`, `"light"`, or `"dark"`.
     pub theme: String,
+    /// Visual feedback mode: `EdgeGlow` (1–2px screen-edge flash), `Bubble`, `Both`, or `None`.
+    pub indicator_style: IndicatorStyle,
+    /// Backward-compatible mirror of `indicator_style != IndicatorStyle::None`.
     pub show_osd: bool,
     pub osd_position: OsdPosition,
     pub osd_style: OsdStyle,
     pub osd_duration_ms: u32,
+    /// Short pleasant synthesized chime on switch / fix / undo (ON by default).
+    pub sound_enabled: bool,
+    /// Capitalize the first letter of a new word after `. `, `! `, `? ` (ON by default).
+    pub auto_capitalize: bool,
     pub pause_in_games: bool,
     pub pause_in_passwords: bool,
     pub auto_learn_on_undo: bool,
@@ -75,11 +130,16 @@ pub struct Config {
     pub typo_fix: bool,
     /// Opt-in: join mandatory closed-class hyphen particles (`где то -> где-то`). OFF by default.
     pub auto_hyphen: bool,
+    /// Opt-in: double-tap Shift within 320 ms to convert last word / selection (Mahou/Caramba style).
+    pub double_shift_switch: bool,
     pub hotkey_convert: String,
+    pub hotkey_convert_line: String,
+    pub hotkey_convert_case: String,
     pub hotkey_undo: String,
     pub hotkey_pause: String,
     pub start_with_os: bool,
     pub app_rules: Vec<AppRule>,
+    pub snippets: Vec<Snippet>,
 }
 
 impl Default for Config {
@@ -88,12 +148,15 @@ impl Default for Config {
             enabled: true,
             mode: SwitchMode::AutoFix,
             sensitivity: 1.0,
-            ui_lang: "auto".to_string(),
+            ui_lang: "ru".to_string(),
             theme: "system".to_string(),
+            indicator_style: IndicatorStyle::EdgeGlow,
             show_osd: true,
             osd_position: OsdPosition::Caret,
             osd_style: OsdStyle::Compact,
             osd_duration_ms: 750,
+            sound_enabled: true,
+            auto_capitalize: true,
             pause_in_games: true,
             pause_in_passwords: true,
             auto_learn_on_undo: true,
@@ -101,10 +164,13 @@ impl Default for Config {
             caps_lock_fix: true,
             typo_fix: false,
             auto_hyphen: false,
+            double_shift_switch: false,
             hotkey_convert: "Ctrl+Shift+Space".to_string(),
+            hotkey_convert_line: "Shift+Pause".to_string(),
+            hotkey_convert_case: "Ctrl+Shift+U".to_string(),
             hotkey_undo: "Ctrl+Z".to_string(),
             hotkey_pause: "Ctrl+Alt+P".to_string(),
-            start_with_os: false,
+            start_with_os: true,
             app_rules: vec![
                 AppRule { process_name: "WindowsTerminal.exe".into(), mode: SwitchMode::ManualOnly },
                 AppRule { process_name: "cmd.exe".into(), mode: SwitchMode::ManualOnly },
@@ -112,6 +178,7 @@ impl Default for Config {
                 AppRule { process_name: "Code.exe".into(), mode: SwitchMode::ManualOnly },
                 AppRule { process_name: "idea64.exe".into(), mode: SwitchMode::ManualOnly },
             ],
+            snippets: Vec::new(),
         }
     }
 }
@@ -152,20 +219,83 @@ impl Config {
         std::fs::write(path, self.to_toml())
     }
 
+    /// Reset ONLY the specified Settings UI tab (`"general"`, `"languages"`, `"hotkeys"`,
+    /// `"apps"`, `"snippets"`, or `"all"`).
+    pub fn reset_section(&mut self, section: &str) {
+        let def = Self::default();
+        match section.trim().to_ascii_lowercase().as_str() {
+            "general" => {
+                self.enabled = def.enabled;
+                self.mode = def.mode;
+                self.ui_lang = def.ui_lang;
+                self.theme = def.theme;
+                self.indicator_style = def.indicator_style;
+                self.show_osd = def.show_osd;
+                self.osd_position = def.osd_position;
+                self.osd_style = def.osd_style;
+                self.osd_duration_ms = def.osd_duration_ms;
+                self.sound_enabled = def.sound_enabled;
+                self.auto_capitalize = def.auto_capitalize;
+                self.pause_in_games = def.pause_in_games;
+                self.pause_in_passwords = def.pause_in_passwords;
+                self.auto_learn_on_undo = def.auto_learn_on_undo;
+                self.undo_window_ms = def.undo_window_ms;
+                self.caps_lock_fix = def.caps_lock_fix;
+                self.typo_fix = def.typo_fix;
+                self.auto_hyphen = def.auto_hyphen;
+                self.start_with_os = def.start_with_os;
+            }
+            "languages" => {
+                self.sensitivity = def.sensitivity;
+            }
+            "hotkeys" => {
+                self.double_shift_switch = def.double_shift_switch;
+                self.hotkey_convert = def.hotkey_convert;
+                self.hotkey_convert_line = def.hotkey_convert_line;
+                self.hotkey_convert_case = def.hotkey_convert_case;
+                self.hotkey_undo = def.hotkey_undo;
+                self.hotkey_pause = def.hotkey_pause;
+            }
+            "apps" => {
+                self.app_rules = def.app_rules;
+            }
+            "snippets" => {
+                self.snippets = def.snippets;
+            }
+            "all" => {
+                *self = def;
+            }
+            _ => {}
+        }
+    }
+
     pub fn parse_toml(input: &str) -> Self {
         let mut cfg = Self::default();
-        let mut in_app_rules = false;
+        let mut section = String::new();
         let mut parsed_rules: Vec<AppRule> = Vec::new();
         let mut saw_app_rules_section = false;
+        let mut parsed_snippets: Vec<Snippet> = Vec::new();
+        let mut saw_snippets_section = false;
+        let mut saw_indicator_style = false;
+        let mut legacy_show_osd: Option<bool> = None;
 
         for raw_line in input.lines() {
-            // Strip `#` comments ONLY outside double-quoted strings (preserves app names like `C#.exe`!)
+            // Strip `#` comments ONLY outside double-quoted strings (preserves `C#.exe` and `#` in snippets!)
             let mut in_quotes = false;
+            let mut escaped = false;
             let mut comment_pos = raw_line.len();
             for (idx, ch) in raw_line.char_indices() {
-                if ch == '"' {
-                    in_quotes = !in_quotes;
-                } else if ch == '#' && !in_quotes {
+                if in_quotes {
+                    if escaped {
+                        escaped = false;
+                    } else if ch == '\\' {
+                        escaped = true;
+                    } else if ch == '"' {
+                        in_quotes = false;
+                    }
+                } else if ch == '"' {
+                    in_quotes = true;
+                } else if ch == '#' {
                     comment_pos = idx;
                     break;
                 }
@@ -175,45 +305,67 @@ impl Config {
                 continue;
             }
             if line.starts_with('[') && line.ends_with(']') {
-                let sec = &line[1..line.len() - 1].trim();
-                in_app_rules = *sec == "app_rules";
-                if in_app_rules {
+                section = line[1..line.len() - 1].trim().to_string();
+                if section == "app_rules" {
                     saw_app_rules_section = true;
+                } else if section == "snippets" {
+                    saw_snippets_section = true;
                 }
                 continue;
             }
-            let Some((k, v)) = line.split_once('=') else {
+            let Some((k, v)) = split_kv(line) else {
                 continue;
             };
-            let key = k.trim().trim_matches('"');
-            let val = v.trim().trim_matches('"');
+            let key = unquote_toml(k.trim());
+            let val = unquote_toml(v.trim());
 
-            if in_app_rules {
+            if section == "app_rules" {
                 parsed_rules.push(AppRule {
-                    process_name: key.to_string(),
-                    mode: SwitchMode::from_str(val),
+                    process_name: key,
+                    mode: SwitchMode::from_str(&val),
                 });
                 continue;
             }
 
-            match key {
+            if section == "snippets" {
+                if !key.trim().is_empty() && !val.is_empty() {
+                    parsed_snippets.push(Snippet {
+                        trigger: key.trim().to_string(),
+                        expansion: val,
+                    });
+                }
+                continue;
+            }
+
+            match key.as_str() {
                 "enabled" => cfg.enabled = val == "true",
-                "mode" => cfg.mode = SwitchMode::from_str(val),
-                "ui_lang" => cfg.ui_lang = val.to_string(),
-                "theme" => cfg.theme = val.to_string(),
+                "mode" => cfg.mode = SwitchMode::from_str(&val),
+                "ui_lang" => cfg.ui_lang = val,
+                "theme" => cfg.theme = val,
                 "sensitivity" => {
                     if let Ok(f) = val.parse::<f32>() {
                         cfg.sensitivity = f.clamp(0.5, 1.5);
                     }
                 }
-                "show_osd" => cfg.show_osd = val == "true",
-                "osd_position" => cfg.osd_position = OsdPosition::from_str(val),
-                "osd_style" => cfg.osd_style = OsdStyle::from_str(val),
+                "indicator_style" => {
+                    cfg.indicator_style = IndicatorStyle::from_str(&val);
+                    cfg.show_osd = cfg.indicator_style != IndicatorStyle::None;
+                    saw_indicator_style = true;
+                }
+                "show_osd" => {
+                    let b = val == "true";
+                    cfg.show_osd = b;
+                    legacy_show_osd = Some(b);
+                }
+                "osd_position" => cfg.osd_position = OsdPosition::from_str(&val),
+                "osd_style" => cfg.osd_style = OsdStyle::from_str(&val),
                 "osd_duration_ms" => {
                     if let Ok(ms) = val.parse::<u32>() {
                         cfg.osd_duration_ms = ms.clamp(200, 3000);
                     }
                 }
+                "sound_enabled" => cfg.sound_enabled = val == "true",
+                "auto_capitalize" => cfg.auto_capitalize = val == "true",
                 "pause_in_games" => cfg.pause_in_games = val == "true",
                 "pause_in_passwords" => cfg.pause_in_passwords = val == "true",
                 "auto_learn_on_undo" => cfg.auto_learn_on_undo = val == "true",
@@ -225,55 +377,169 @@ impl Config {
                 "caps_lock_fix" => cfg.caps_lock_fix = val == "true",
                 "typo_fix" => cfg.typo_fix = val == "true",
                 "auto_hyphen" => cfg.auto_hyphen = val == "true",
-                "hotkey_convert" => cfg.hotkey_convert = val.to_string(),
-                "hotkey_undo" => cfg.hotkey_undo = val.to_string(),
-                "hotkey_pause" => cfg.hotkey_pause = val.to_string(),
+                "double_shift_switch" => cfg.double_shift_switch = val == "true",
+                "hotkey_convert" => cfg.hotkey_convert = val,
+                "hotkey_convert_line" => cfg.hotkey_convert_line = val,
+                "hotkey_convert_case" => cfg.hotkey_convert_case = val,
+                "hotkey_undo" => cfg.hotkey_undo = val,
+                "hotkey_pause" => cfg.hotkey_pause = val,
                 "start_with_os" => cfg.start_with_os = val == "true",
                 _ => {}
+            }
+        }
+
+        if !saw_indicator_style {
+            if let Some(false) = legacy_show_osd {
+                cfg.indicator_style = IndicatorStyle::None;
+                cfg.show_osd = false;
             }
         }
 
         if saw_app_rules_section {
             cfg.app_rules = parsed_rules;
         }
+        if saw_snippets_section {
+            cfg.snippets = parsed_snippets;
+        }
         cfg
     }
 
     pub fn to_toml(&self) -> String {
-        let mut s = String::with_capacity(720);
+        let mut s = String::with_capacity(1024);
         s.push_str("# Layo Configuration - https://github.com/TheDucklet/layo\n\n");
         s.push_str("[general]\n");
         s.push_str(&format!("enabled = {}\n", self.enabled));
+        s.push_str(&format!("start_with_os = {}\n", self.start_with_os));
         s.push_str(&format!("mode = \"{}\"\n", self.mode.as_str()));
-        s.push_str(&format!("ui_lang = \"{}\"\n", self.ui_lang));
-        s.push_str(&format!("theme = \"{}\"\n", self.theme));
+        s.push_str(&format!("ui_lang = \"{}\"\n", escape_toml(&self.ui_lang)));
+        s.push_str(&format!("theme = \"{}\"\n", escape_toml(&self.theme)));
         s.push_str(&format!("sensitivity = {:.2}\n", self.sensitivity));
-        s.push_str(&format!("show_osd = {}\n", self.show_osd));
+        s.push_str(&format!(
+            "indicator_style = \"{}\"\n",
+            self.indicator_style.as_str()
+        ));
+        s.push_str(&format!(
+            "show_osd = {}\n",
+            self.indicator_style != IndicatorStyle::None
+        ));
         s.push_str(&format!("osd_position = \"{}\"\n", self.osd_position.as_str()));
         s.push_str(&format!("osd_style = \"{}\"\n", self.osd_style.as_str()));
         s.push_str(&format!("osd_duration_ms = {}\n", self.osd_duration_ms));
+        s.push_str(&format!("sound_enabled = {}\n", self.sound_enabled));
+        s.push_str(&format!("auto_capitalize = {}\n", self.auto_capitalize));
         s.push_str(&format!("pause_in_games = {}\n", self.pause_in_games));
         s.push_str(&format!("pause_in_passwords = {}\n", self.pause_in_passwords));
         s.push_str(&format!("auto_learn_on_undo = {}\n", self.auto_learn_on_undo));
         s.push_str(&format!("undo_window_ms = {}\n", self.undo_window_ms));
         s.push_str(&format!("caps_lock_fix = {}\n", self.caps_lock_fix));
         s.push_str(&format!("typo_fix = {}\n", self.typo_fix));
-        s.push_str(&format!("auto_hyphen = {}\n", self.auto_hyphen));
-        s.push_str(&format!("start_with_os = {}\n\n", self.start_with_os));
+        s.push_str(&format!("auto_hyphen = {}\n\n", self.auto_hyphen));
 
         s.push_str("[hotkeys]\n");
-        s.push_str(&format!("hotkey_convert = \"{}\"\n", self.hotkey_convert));
-        s.push_str(&format!("hotkey_undo = \"{}\"\n", self.hotkey_undo));
-        s.push_str(&format!("hotkey_pause = \"{}\"\n\n", self.hotkey_pause));
+        s.push_str(&format!("double_shift_switch = {}\n", self.double_shift_switch));
+        s.push_str(&format!(
+            "hotkey_convert = \"{}\"\n",
+            escape_toml(&self.hotkey_convert)
+        ));
+        s.push_str(&format!(
+            "hotkey_convert_line = \"{}\"\n",
+            escape_toml(&self.hotkey_convert_line)
+        ));
+        s.push_str(&format!(
+            "hotkey_convert_case = \"{}\"\n",
+            escape_toml(&self.hotkey_convert_case)
+        ));
+        s.push_str(&format!(
+            "hotkey_undo = \"{}\"\n",
+            escape_toml(&self.hotkey_undo)
+        ));
+        s.push_str(&format!(
+            "hotkey_pause = \"{}\"\n\n",
+            escape_toml(&self.hotkey_pause)
+        ));
 
         s.push_str("[app_rules]\n");
         for rule in &self.app_rules {
             s.push_str(&format!(
                 "\"{}\" = \"{}\"\n",
-                rule.process_name,
+                escape_toml(&rule.process_name),
                 rule.mode.as_str()
             ));
         }
+
+        s.push_str("\n[snippets]\n");
+        for sn in &self.snippets {
+            if !sn.trigger.trim().is_empty() && !sn.expansion.is_empty() {
+                s.push_str(&format!(
+                    "\"{}\" = \"{}\"\n",
+                    escape_toml(sn.trigger.trim()),
+                    escape_toml(&sn.expansion)
+                ));
+            }
+        }
         s
+    }
+}
+
+fn split_kv(line: &str) -> Option<(&str, &str)> {
+    let mut in_quotes = false;
+    let mut escaped = false;
+    for (idx, ch) in line.char_indices() {
+        if in_quotes {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_quotes = false;
+            }
+        } else if ch == '"' {
+            in_quotes = true;
+        } else if ch == '=' {
+            return Some((&line[..idx], &line[idx + 1..]));
+        }
+    }
+    None
+}
+
+fn escape_toml(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn unquote_toml(s: &str) -> String {
+    if s.len() >= 2 && s.starts_with('"') && s.ends_with('"') {
+        let mut out = String::with_capacity(s.len() - 2);
+        let mut escaped = false;
+        for ch in s[1..s.len() - 1].chars() {
+            if escaped {
+                match ch {
+                    'n' => out.push('\n'),
+                    'r' => out.push('\r'),
+                    't' => out.push('\t'),
+                    '"' => out.push('"'),
+                    '\\' => out.push('\\'),
+                    other => out.push(other),
+                }
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else {
+                out.push(ch);
+            }
+        }
+        out
+    } else {
+        s.to_string()
     }
 }

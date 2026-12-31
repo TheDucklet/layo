@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+#[cfg(feature = "settings-ui")]
 use layo_core::config::Config;
 use layo_core::detector::{detect_wrong_layout, DetectionResult};
 use layo_core::packs::registry_all;
@@ -106,6 +107,7 @@ fn main() {
             let cfg_path = Config::config_path();
             let cfg = Config::load_from_path(&cfg_path);
             let layouts = layo_platform::query_installed_layouts();
+            let running_apps = layo_platform::enumerate_user_apps();
             let sys_lang = layo_platform::system_ui_lang();
             let fixed_count = args
                 .iter()
@@ -116,11 +118,15 @@ fn main() {
             if let Err(e) = layo_settings_ui::run_settings_window(
                 cfg,
                 layouts,
+                running_apps,
                 sys_lang,
                 fixed_count,
                 |start_with_os| {
                     let _ = layo_platform::set_autostart(start_with_os);
                     layo_platform::signal_config_reload();
+                },
+                || {
+                    layo_platform::play_test_sound();
                 },
             ) {
                 eprintln!("Settings UI error: {}", e);

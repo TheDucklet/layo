@@ -242,6 +242,93 @@ pub fn convert_selected_text(table: &LayoutTable, current_layout: LayoutId) -> O
     result
 }
 
+/// Cycle the case of currently selected text (`привет` -> `ПРИВЕТ` -> `Привет` -> `привет`)
+/// using a clipboard-safe round-trip (Punto Switcher / Mahou classic power feature).
+pub fn convert_selected_case() -> bool {
+    let saved = read_clipboard_text();
+    let seq_before = unsafe { GetClipboardSequenceNumber() };
+
+    let mut copy_seq = Vec::with_capacity(14);
+    push_release_modifiers(&mut copy_seq);
+    copy_seq.extend_from_slice(&[
+        vk_input(VK_CONTROL, false),
+        vk_input(b'C' as u16, false),
+        vk_input(b'C' as u16, true),
+        vk_input(VK_CONTROL, true),
+    ]);
+    send_batch(&copy_seq);
+
+    let mut copied = false;
+    for _ in 0..10 {
+        thread::sleep(Duration::from_millis(10));
+        if unsafe { GetClipboardSequenceNumber() } != seq_before {
+            copied = true;
+            break;
+        }
+    }
+    if !copied {
+        return false;
+    }
+
+    let Some(selected) = read_clipboard_text() else {
+        return false;
+    };
+    if selected.is_empty() || !selected.chars().any(|c| c.is_alphabetic()) {
+        if let Some(prev) = saved {
+            write_clipboard_text(&prev);
+        }
+        return false;
+    }
+
+    let all_upper = selected
+        .chars()
+        .filter(|c| c.is_alphabetic())
+        .all(|c| c.is_uppercase());
+    let all_lower = selected
+        .chars()
+        .filter(|c| c.is_alphabetic())
+        .all(|c| c.is_lowercase());
+
+    let transformed = if all_lower {
+        selected.to_uppercase()
+    } else if all_upper {
+        // Sentence case (first alphabetic char uppercase, rest lowercase)
+        let mut out = String::with_capacity(selected.len());
+        let mut cap_next = true;
+        for ch in selected.chars() {
+            if cap_next && ch.is_alphabetic() {
+                for up in ch.to_uppercase() {
+                    out.push(up);
+                }
+                cap_next = false;
+            } else {
+                for low in ch.to_lowercase() {
+                    out.push(low);
+                }
+                if matches!(ch, '.' | '!' | '?' | '\n') {
+                    cap_next = true;
+                }
+            }
+        }
+        out
+    } else {
+        selected.to_lowercase()
+    };
+
+    let changed = if transformed != selected {
+        replace_text(0, &transformed, None);
+        true
+    } else {
+        false
+    };
+
+    if let Some(prev) = saved {
+        write_clipboard_text(&prev);
+    }
+
+    changed
+}
+
 fn vk_input(vk: u16, key_up: bool) -> INPUT {
     INPUT {
         r#type: INPUT_KEYBOARD,

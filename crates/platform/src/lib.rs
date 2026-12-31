@@ -168,3 +168,24 @@ pub fn set_autostart(enabled: bool) -> Result<(), String> {
         Err("Unsupported operating system".into())
     }
 }
+
+/// Preview the synthesized layout-switch chime (used by Settings UI "Test Sound" button).
+pub fn play_test_sound() {
+    #[cfg(windows)]
+    {
+        windows::play_test_sound();
+    }
+}
+
+/// Enumerate currently running visible user desktop apps as `(FriendlyLabel, exe_name)`,
+/// excluding OS system utilities (`System32`, `svchost`, `explorer`, etc.).
+pub fn enumerate_user_apps() -> Vec<(String, String)> {
+    #[cfg(windows)]
+    {
+        windows::enumerate_user_apps()
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}

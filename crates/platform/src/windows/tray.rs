@@ -155,14 +155,24 @@ impl TrayIcon {
     }
 
     pub fn set_paused(&self, paused: bool) {
+        self.update_status(!paused, 0);
+    }
+
+    pub fn update_status(&self, enabled: bool, fixed_count: u32) {
         unsafe {
             let mut nid: NOTIFYICONDATAW = core::mem::zeroed();
             nid.cbSize = core::mem::size_of::<NOTIFYICONDATAW>() as u32;
             nid.hWnd = self.hwnd;
             nid.uID = 1;
             nid.uFlags = NIF_ICON | NIF_TIP;
-            nid.hIcon = if paused { self.icon_paused } else { self.icon_active };
-            let tip_str = if paused { "Layo (Paused)" } else { "Layo" };
+            nid.hIcon = if enabled { self.icon_active } else { self.icon_paused };
+            let tip_str = if !enabled {
+                "Layo (Пауза)".to_string()
+            } else if fixed_count > 0 {
+                format!("Layo · исправлено: {}", fixed_count)
+            } else {
+                "Layo · активен".to_string()
+            };
             let tip: Vec<u16> = tip_str.encode_utf16().collect();
             let copy_len = tip.len().min(nid.szTip.len() - 1);
             nid.szTip[..copy_len].copy_from_slice(&tip[..copy_len]);
@@ -374,7 +384,7 @@ unsafe fn show_context_menu(hwnd: HWND) {
             "Режим: Только переключение",
             "Режим: Только по хоткею",
             "Открыть config.toml",
-            "Запускать с Windows",
+            "Автозапуск",
             "Выход",
         ),
         "uk" => (
@@ -385,7 +395,7 @@ unsafe fn show_context_menu(hwnd: HWND) {
             "Режим: Тільки перемикання",
             "Режим: Тільки гаряча клавіша",
             "Відкрити config.toml",
-            "Запускати з Windows",
+            "Автозапуск",
             "Вихід",
         ),
         _ => (
@@ -396,7 +406,7 @@ unsafe fn show_context_menu(hwnd: HWND) {
             "Mode: Switch & Notify",
             "Mode: Manual Hotkey Only",
             "Edit config.toml",
-            "Start with Windows",
+            "Autostart",
             "Exit Layo",
         ),
     };

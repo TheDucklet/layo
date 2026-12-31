@@ -1,67 +1,88 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="ru">
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>Layo</title>
 <style>
   :root {
-    --bg: #f6f6f7;
-    --sidebar: #efeff2;
+    --bg: #f6f6f8;
+    --sidebar: #eeeef2;
     --surface: #ffffff;
-    --surface-hover: #f2f2f5;
-    --border: #e3e3e8;
-    --border-strong: #d0d0d8;
-    --text: #141417;
-    --text-muted: #64646d;
+    --surface-hover: #f2f2f6;
+    --border: #e2e2e8;
+    --border-strong: #cfcfd8;
+    --text: #141418;
+    --text-muted: #64646f;
     --accent: #18181b;
     --accent-fg: #ffffff;
-    --toggle-off: #d2d2da;
-    --toggle-on: #18181b;
-    --badge-bg: #ececf0;
-    --danger: #b91c1c;
+    --toggle-off: #c8c8d2;
+    --toggle-on: #22c55e;
+    --toggle-master-off: #ef4444;
+    --toggle-thumb: #ffffff;
+    --green: #16a34a;
+    --green-soft: rgba(34, 197, 94, 0.13);
+    --red: #dc2626;
+    --red-soft: rgba(239, 68, 68, 0.12);
+    --badge-bg: #ececf1;
+    --danger: #dc2626;
+    --danger-hover: #b91c1c;
     --scroll-thumb: rgba(20, 20, 24, 0.16);
     --scroll-hover: rgba(20, 20, 24, 0.30);
-    --radius: 9px;
+    --radius: 10px;
     --ease: cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   @media (prefers-color-scheme: dark) {
     :root:not([data-theme="light"]) {
-      --bg: #141417;
-      --sidebar: #101013;
-      --surface: #1b1b1f;
-      --surface-hover: #232329;
-      --border: #2a2a31;
-      --border-strong: #3b3b44;
-      --text: #f3f3f6;
-      --text-muted: #9898a3;
-      --accent: #f3f3f6;
-      --accent-fg: #141417;
-      --toggle-off: #35353e;
-      --toggle-on: #f3f3f6;
-      --badge-bg: #26262d;
+      --bg: #131316;
+      --sidebar: #0f0f12;
+      --surface: #1b1b20;
+      --surface-hover: #24242b;
+      --border: #2a2a33;
+      --border-strong: #3c3c47;
+      --text: #f3f3f7;
+      --text-muted: #9898a6;
+      --accent: #f3f3f7;
+      --accent-fg: #131316;
+      --toggle-off: #3a3a45;
+      --toggle-on: #22c55e;
+      --toggle-master-off: #ef4444;
+      --toggle-thumb: #ffffff;
+      --green: #4ade80;
+      --green-soft: rgba(34, 197, 94, 0.16);
+      --red: #f87171;
+      --red-soft: rgba(239, 68, 68, 0.18);
+      --badge-bg: #26262f;
       --danger: #ef4444;
+      --danger-hover: #f87171;
       --scroll-thumb: rgba(255, 255, 255, 0.14);
       --scroll-hover: rgba(255, 255, 255, 0.26);
     }
   }
 
   :root[data-theme="dark"] {
-    --bg: #141417;
-    --sidebar: #101013;
-    --surface: #1b1b1f;
-    --surface-hover: #232329;
-    --border: #2a2a31;
-    --border-strong: #3b3b44;
-    --text: #f3f3f6;
-    --text-muted: #9898a3;
-    --accent: #f3f3f6;
-    --accent-fg: #141417;
-    --toggle-off: #35353e;
-    --toggle-on: #f3f3f6;
-    --badge-bg: #26262d;
+    --bg: #131316;
+    --sidebar: #0f0f12;
+    --surface: #1b1b20;
+    --surface-hover: #24242b;
+    --border: #2a2a33;
+    --border-strong: #3c3c47;
+    --text: #f3f3f7;
+    --text-muted: #9898a6;
+    --accent: #f3f3f7;
+    --accent-fg: #131316;
+    --toggle-off: #3a3a45;
+    --toggle-on: #22c55e;
+    --toggle-master-off: #ef4444;
+    --toggle-thumb: #ffffff;
+    --green: #4ade80;
+    --green-soft: rgba(34, 197, 94, 0.16);
+    --red: #f87171;
+    --red-soft: rgba(239, 68, 68, 0.18);
+    --badge-bg: #26262f;
     --danger: #ef4444;
+    --danger-hover: #f87171;
     --scroll-thumb: rgba(255, 255, 255, 0.14);
     --scroll-hover: rgba(255, 255, 255, 0.26);
   }
@@ -80,18 +101,14 @@
     -webkit-font-smoothing: antialiased;
   }
 
-  /* Custom sleek thin scrollbar */
   ::-webkit-scrollbar { width: 6px; height: 6px; }
   ::-webkit-scrollbar-track { background: transparent; }
-  ::-webkit-scrollbar-thumb {
-    background: var(--scroll-thumb);
-    border-radius: 999px;
-  }
+  ::-webkit-scrollbar-thumb { background: var(--scroll-thumb); border-radius: 999px; }
   ::-webkit-scrollbar-thumb:hover { background: var(--scroll-hover); }
 
   .app {
     display: grid;
-    grid-template-columns: 196px 1fr;
+    grid-template-columns: 204px 1fr;
     height: 100vh;
     position: relative;
   }
@@ -131,7 +148,7 @@
     width: 3px;
     height: 3px;
     border-radius: 50%;
-    background: var(--text-muted);
+    background: var(--toggle-on);
   }
   .brand-name { font-weight: 600; font-size: 14px; letter-spacing: -0.01em; }
   .brand-ver {
@@ -147,11 +164,14 @@
     background: transparent;
     color: var(--text-muted);
     text-align: left;
-    padding: 7px 10px;
+    padding: 7.5px 11px;
     border-radius: 7px;
     font: inherit;
     font-weight: 500;
     cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
     transition: background 180ms var(--ease), color 180ms var(--ease), box-shadow 180ms var(--ease);
   }
   .nav-btn:hover { background: var(--surface-hover); color: var(--text); }
@@ -159,6 +179,11 @@
     background: var(--surface);
     color: var(--text);
     box-shadow: 0 0 0 1px var(--border);
+  }
+  .nav-count {
+    font-size: 11px;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
   }
 
   .sidebar-foot {
@@ -200,19 +225,18 @@
   .page {
     display: none;
     width: 100%;
-    max-width: 620px;
+    max-width: 630px;
     flex-shrink: 0;
   }
   .page.active {
     display: block;
-    animation: fadeSlide 200ms var(--ease);
+    animation: fadeSlide 180ms var(--ease);
   }
   @keyframes fadeSlide {
     from { opacity: 0; transform: translateY(3px); }
     to { opacity: 1; transform: translateY(0); }
   }
 
-  /* Subtle Easter egg when stretching the window wide into the right void */
   .wide-easter {
     display: none;
     margin-top: 120px;
@@ -224,7 +248,7 @@
     transition: opacity 300ms var(--ease);
   }
   .wide-easter:hover { opacity: 0.85; }
-  @media (min-width: 940px) {
+  @media (min-width: 960px) {
     .wide-easter { display: block; }
   }
 
@@ -237,7 +261,15 @@
   .subtitle {
     color: var(--text-muted);
     font-size: 12.5px;
-    margin-bottom: 18px;
+    margin-bottom: 16px;
+  }
+  .sec-label {
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+    margin: 14px 0 6px 2px;
   }
 
   .group {
@@ -246,6 +278,9 @@
     border-radius: var(--radius);
     overflow: hidden;
     margin-bottom: 14px;
+  }
+  .group.danger-group {
+    border-color: rgba(239, 68, 68, 0.28);
   }
   .row {
     display: flex;
@@ -257,14 +292,46 @@
   }
   .row:last-child { border-bottom: none; }
   .row-info { min-width: 0; }
-  .row-title { font-weight: 500; font-size: 13px; }
+  .row-title {
+    font-weight: 500;
+    font-size: 13px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
   .row-desc { font-size: 11.5px; color: var(--text-muted); margin-top: 1px; }
+  .row-controls {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-shrink: 0;
+  }
 
-  /* Silky non-jarring toggle switches */
+  /* Live ON/OFF status pill */
+  .state-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 1.5px 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+  }
+  .state-pill::before {
+    content: "";
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: currentColor;
+  }
+  .state-pill.on { background: var(--green-soft); color: var(--green); }
+  .state-pill.off { background: var(--red-soft); color: var(--red); }
+
+  /* Color-coded Green ON / Grey OFF toggle switches (Master toggle uses Red when OFF!) */
   .toggle {
     position: relative;
-    width: 34px;
-    height: 19px;
+    width: 36px;
+    height: 20px;
     flex-shrink: 0;
   }
   .toggle input { opacity: 0; width: 0; height: 0; }
@@ -274,24 +341,24 @@
     border-radius: 999px;
     background: var(--toggle-off);
     cursor: pointer;
-    transition: background 220ms var(--ease);
+    transition: background 200ms var(--ease);
   }
   .toggle-track::after {
     content: "";
     position: absolute;
     top: 2px;
     left: 2px;
-    width: 15px;
-    height: 15px;
+    width: 16px;
+    height: 16px;
     border-radius: 50%;
-    background: var(--surface);
-    transition: transform 220ms var(--ease), background 220ms var(--ease);
+    background: var(--toggle-thumb);
+    box-shadow: 0 1px 2px rgba(0,0,0,0.18);
+    transition: transform 200ms var(--ease);
   }
   .toggle input:checked + .toggle-track { background: var(--toggle-on); }
-  .toggle input:checked + .toggle-track::after {
-    transform: translateX(15px);
-    background: var(--accent-fg);
-  }
+  .toggle input:checked + .toggle-track::after { transform: translateX(16px); }
+  .toggle.master .toggle-track { background: var(--toggle-master-off); }
+  .toggle.master input:checked + .toggle-track { background: var(--toggle-on); }
 
   select, input[type="text"] {
     font: inherit;
@@ -299,8 +366,8 @@
     color: var(--text);
     background: var(--bg);
     border: 1px solid var(--border-strong);
-    border-radius: 6px;
-    padding: 5px 9px;
+    border-radius: 7px;
+    padding: 5.5px 9px;
     outline: none;
     transition: border-color 180ms var(--ease);
   }
@@ -308,19 +375,19 @@
 
   input[type="range"] {
     width: 130px;
-    accent-color: var(--text);
+    accent-color: var(--toggle-on);
     cursor: pointer;
   }
 
   .hotkey-rec {
-    width: 146px;
+    width: 152px;
     text-align: center;
     font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
     font-size: 12px;
     cursor: pointer;
   }
   .hotkey-rec.recording {
-    border-color: var(--text);
+    border-color: var(--toggle-on);
     background: var(--surface-hover);
   }
 
@@ -336,10 +403,11 @@
   .kbd {
     font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
     font-size: 12px;
-    padding: 3px 8px;
+    padding: 2.5px 7.5px;
     border-radius: 5px;
     background: var(--bg);
     border: 1px solid var(--border-strong);
+    user-select: text;
   }
 
   .btn {
@@ -347,21 +415,37 @@
     font: inherit;
     font-weight: 500;
     font-size: 12.5px;
-    padding: 6px 12px;
-    border-radius: 6px;
+    padding: 5.5px 12px;
+    border-radius: 7px;
     border: 1px solid var(--border-strong);
     background: var(--surface);
     color: var(--text);
     cursor: pointer;
-    transition: background 180ms var(--ease), opacity 180ms var(--ease);
+    white-space: nowrap;
+    transition: background 180ms var(--ease), border-color 180ms var(--ease), opacity 180ms var(--ease);
   }
   .btn:hover { background: var(--surface-hover); }
+  .btn-sm { padding: 4px 9px; font-size: 11.5px; }
   .btn-primary {
     background: var(--accent);
     color: var(--accent-fg);
     border-color: var(--accent);
   }
   .btn-primary:hover { opacity: 0.88; background: var(--accent); }
+  .btn-danger {
+    color: var(--danger);
+    border-color: rgba(239, 68, 68, 0.35);
+    background: transparent;
+  }
+  .btn-danger:hover {
+    background: var(--red-soft);
+    border-color: var(--danger);
+  }
+  .btn-danger.confirming {
+    background: var(--danger);
+    color: #ffffff;
+    border-color: var(--danger);
+  }
   .btn-ghost {
     border: none;
     background: transparent;
@@ -370,8 +454,105 @@
   }
   .btn-ghost:hover { color: var(--danger); background: transparent; }
 
-  .inline-form { display: flex; gap: 8px; margin-bottom: 12px; }
+  .inline-form { display: flex; gap: 8px; margin-bottom: 12px; position: relative; }
   .inline-form input { flex: 1; }
+
+  /* Searchable App Picker Autocomplete */
+  .picker-wrap {
+    position: relative;
+    flex: 1;
+    display: flex;
+  }
+  .picker-wrap input { width: 100%; }
+  .picker-dropdown {
+    position: absolute;
+    top: calc(100% + 4px);
+    left: 0;
+    right: 0;
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    border-radius: 9px;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.16);
+    max-height: 220px;
+    overflow-y: auto;
+    z-index: 30;
+    display: none;
+  }
+  .picker-dropdown.open { display: block; }
+  .picker-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 11px;
+    cursor: pointer;
+    border-bottom: 1px solid var(--border);
+    transition: background 120ms var(--ease);
+  }
+  .picker-item:last-child { border-bottom: none; }
+  .picker-item:hover, .picker-item.hi { background: var(--surface-hover); }
+  .picker-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .live-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--toggle-on);
+    flex-shrink: 0;
+  }
+  .live-dot.idle { background: var(--border-strong); }
+  .picker-name {
+    font-weight: 500;
+    font-size: 12.5px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .picker-exe {
+    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+    font-size: 11px;
+    color: var(--text-muted);
+    flex-shrink: 0;
+  }
+
+  .running-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 12px;
+  }
+  .app-chip {
+    appearance: none;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    border-radius: 999px;
+    padding: 4px 10px;
+    font: inherit;
+    font-size: 11.5px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: background 150ms var(--ease), border-color 150ms var(--ease);
+  }
+  .app-chip:hover {
+    background: var(--surface-hover);
+    border-color: var(--toggle-on);
+  }
+
+  /* Snippets list */
+  .snippet-arrow { color: var(--text-muted); margin: 0 6px; font-weight: 600; }
+  .snippet-exp {
+    color: var(--text);
+    font-size: 12.5px;
+    user-select: text;
+    word-break: break-word;
+  }
 
   .footer {
     border-top: 1px solid var(--border);
@@ -398,6 +579,7 @@
     font-size: 12.5px;
     text-align: center;
   }
+  .hidden { display: none !important; }
 </style>
 </head>
 <body>
@@ -406,17 +588,18 @@
     <div class="brand">
       <div class="brand-mark">L</div>
       <span class="brand-name">Layo</span>
-      <span class="brand-ver">v0.3.3</span>
+      <span class="brand-ver">v0.4.0</span>
     </div>
-    <button class="nav-btn active" data-page="general" data-i18n="nav_general">General</button>
-    <button class="nav-btn" data-page="languages" data-i18n="nav_languages">Languages</button>
-    <button class="nav-btn" data-page="hotkeys" data-i18n="nav_hotkeys">Hotkeys</button>
-    <button class="nav-btn" data-page="apps" data-i18n="nav_apps">App Rules</button>
-    <button class="nav-btn" data-page="exceptions" data-i18n="nav_exceptions">Exceptions</button>
-    <button class="nav-btn" data-page="testlab" data-i18n="nav_testlab">Test Lab</button>
+    <button class="nav-btn active" data-page="general"><span data-i18n="nav_general">Основные</span></button>
+    <button class="nav-btn" data-page="languages"><span data-i18n="nav_languages">Языки</span></button>
+    <button class="nav-btn" data-page="hotkeys"><span data-i18n="nav_hotkeys">Хоткеи</span></button>
+    <button class="nav-btn" data-page="apps"><span data-i18n="nav_apps">Приложения</span><span class="nav-count" id="nav-apps-cnt"></span></button>
+    <button class="nav-btn" data-page="snippets"><span data-i18n="nav_snippets">Сокращения</span><span class="nav-count" id="nav-snip-cnt"></span></button>
+    <button class="nav-btn" data-page="exceptions"><span data-i18n="nav_exceptions">Исключения</span><span class="nav-count" id="nav-exc-cnt"></span></button>
+    <button class="nav-btn" data-page="testlab"><span data-i18n="nav_testlab">Тест-лаб</span></button>
     <div class="sidebar-foot">
       <span class="stat-line" id="stat-line" style="display:none;"></span>
-      <span data-i18n="footer_offline">100% Offline · Zero Telemetry</span>
+      <span data-i18n="footer_offline">100% Офлайн · Без телеметрии</span>
     </div>
   </aside>
 
@@ -425,37 +608,47 @@
       <div class="page-wrap">
         <!-- GENERAL -->
         <section class="page active" id="page-general">
-          <h1 data-i18n="general_title">General</h1>
-          <p class="subtitle" data-i18n="general_sub">Core switching behavior, bubble indicator, and safety guards.</p>
+          <h1 data-i18n="general_title">Основные</h1>
+          <p class="subtitle" data-i18n="general_sub">Автозапуск, индикация, звук и умные функции набора.</p>
 
           <div class="group">
             <div class="row">
               <div class="row-info">
-                <div class="row-title" data-i18n="lbl_enable">Enable Layo</div>
-                <div class="row-desc" data-i18n="desc_enable">Monitor keyboard layout in background daemon</div>
+                <div class="row-title">
+                  <span data-i18n="lbl_enable">Включить Layo</span>
+                  <span class="state-pill on" id="master-status-pill">Активен</span>
+                </div>
+                <div class="row-desc" data-i18n="desc_enable">Автоматическое отслеживание раскладки в фоне</div>
               </div>
-              <label class="toggle"><input type="checkbox" id="enabled" class="autosave" /><span class="toggle-track"></span></label>
+              <label class="toggle master"><input type="checkbox" id="enabled" class="autosave" /><span class="toggle-track"></span></label>
             </div>
             <div class="row">
               <div class="row-info">
-                <div class="row-title" data-i18n="lbl_mode">Switching Mode</div>
-                <div class="row-desc" data-i18n="desc_mode">Automatic fix, switch-only, or manual hotkey</div>
+                <div class="row-title" data-i18n="lbl_autostart">Автозапуск</div>
+                <div class="row-desc" data-i18n="desc_autostart">Запускать Layo автоматически при входе в систему</div>
+              </div>
+              <label class="toggle"><input type="checkbox" id="start_with_os" class="autosave" /><span class="toggle-track"></span></label>
+            </div>
+            <div class="row">
+              <div class="row-info">
+                <div class="row-title" data-i18n="lbl_mode">Режим работы</div>
+                <div class="row-desc" data-i18n="desc_mode">Автоисправление, только переключение или ручной хоткей</div>
               </div>
               <select id="mode" class="autosave">
-                <option value="auto_fix" data-i18n="mode_auto">Auto-Fix</option>
-                <option value="switch_notify" data-i18n="mode_notify">Switch &amp; Notify</option>
-                <option value="manual_only" data-i18n="mode_manual">Manual Hotkey Only</option>
+                <option value="auto_fix" data-i18n="mode_auto">Автоисправление</option>
+                <option value="switch_notify" data-i18n="mode_notify">Только переключение</option>
+                <option value="manual_only" data-i18n="mode_manual">Только по хоткею</option>
               </select>
             </div>
             <div class="row">
               <div class="row-info">
-                <div class="row-title" data-i18n="lbl_ui_lang">Interface Language</div>
-                <div class="row-desc" data-i18n="desc_ui_lang">Follows your OS language by default</div>
+                <div class="row-title" data-i18n="lbl_ui_lang">Язык интерфейса</div>
+                <div class="row-desc" data-i18n="desc_ui_lang">Русский по умолчанию, можно переключить в любой момент</div>
               </div>
               <select id="ui_lang" class="autosave">
-                <option value="auto" data-i18n="opt_auto">Auto (System)</option>
-                <option value="en">English</option>
                 <option value="ru">Русский</option>
+                <option value="en">English</option>
+                <option value="auto" data-i18n="opt_auto">Авто (система)</option>
                 <option value="uk">Українська</option>
                 <option value="de">Deutsch</option>
                 <option value="es">Español</option>
@@ -466,13 +659,13 @@
             </div>
             <div class="row">
               <div class="row-info">
-                <div class="row-title" data-i18n="lbl_theme">Appearance</div>
-                <div class="row-desc" data-i18n="desc_theme">Theme for Settings and floating bubble</div>
+                <div class="row-title" data-i18n="lbl_theme">Тема оформления</div>
+                <div class="row-desc" data-i18n="desc_theme">Стиль окна настроек и плавающего индикатора</div>
               </div>
               <select id="theme" class="autosave">
-                <option value="system" data-i18n="theme_system">System (Auto)</option>
-                <option value="light" data-i18n="theme_light">Light</option>
-                <option value="dark" data-i18n="theme_dark">Dark</option>
+                <option value="system" data-i18n="theme_system">Системная (Авто)</option>
+                <option value="light" data-i18n="theme_light">Светлая</option>
+                <option value="dark" data-i18n="theme_dark">Тёмная</option>
               </select>
             </div>
           </div>
@@ -480,49 +673,71 @@
           <div class="group">
             <div class="row">
               <div class="row-info">
-                <div class="row-title" data-i18n="lbl_osd">Show Floating Bubble</div>
-                <div class="row-desc" data-i18n="desc_osd">Briefly show Sonoma-style badge (EN→RU) above word</div>
+                <div class="row-title" data-i18n="lbl_indicator">Визуальный индикатор</div>
+                <div class="row-desc" data-i18n="desc_indicator">Тонкая вспышка 1–2 px по краям экрана (зелёный — раскладка, красный — отмена, белый — правка)</div>
               </div>
-              <label class="toggle"><input type="checkbox" id="show_osd" class="autosave" /><span class="toggle-track"></span></label>
-            </div>
-            <div class="row">
-              <div class="row-info">
-                <div class="row-title" data-i18n="lbl_osd_style">Bubble Style</div>
-                <div class="row-desc" data-i18n="desc_osd_style">Compact (EN→RU) or minimal target badge (RU)</div>
-              </div>
-              <select id="osd_style" class="autosave">
-                <option value="compact" data-i18n="osd_compact">Compact (EN→RU)</option>
-                <option value="micro" data-i18n="osd_micro">Micro (RU)</option>
+              <select id="indicator_style" class="autosave">
+                <option value="edge_glow" data-i18n="ind_edge">Подсветка краёв (1–2 px)</option>
+                <option value="bubble" data-i18n="ind_bubble">Плавающий баббл</option>
+                <option value="both" data-i18n="ind_both">Края + баббл</option>
+                <option value="none" data-i18n="ind_none">Выключено</option>
               </select>
             </div>
-            <div class="row">
+            <div class="row bubble-opt">
               <div class="row-info">
-                <div class="row-title" data-i18n="lbl_osd_dur">Bubble Duration</div>
-                <div class="row-desc"><span data-i18n="desc_osd_dur">Visible time</span> (<span id="osd_dur_val">750</span> ms)</div>
+                <div class="row-title" data-i18n="lbl_osd_style">Стиль баббла</div>
+                <div class="row-desc" data-i18n="desc_osd_style">Компактный (EN→RU) или мини-бейдж (RU)</div>
+              </div>
+              <select id="osd_style" class="autosave">
+                <option value="compact" data-i18n="osd_compact">Компактный (EN→RU)</option>
+                <option value="micro" data-i18n="osd_micro">Мини (RU)</option>
+              </select>
+            </div>
+            <div class="row bubble-opt">
+              <div class="row-info">
+                <div class="row-title" data-i18n="lbl_osd_dur">Время показа баббла</div>
+                <div class="row-desc"><span data-i18n="desc_osd_dur">Длительность</span> (<span id="osd_dur_val">750</span> ms)</div>
               </div>
               <input type="range" id="osd_duration_ms" min="350" max="2000" step="50" class="autosave" />
             </div>
+            <div class="row">
+              <div class="row-info">
+                <div class="row-title" data-i18n="lbl_sound">Звук переключения</div>
+                <div class="row-desc" data-i18n="desc_sound">Короткий мягкий сигнал (45 мс) при смене раскладки, правке или отмене</div>
+              </div>
+              <div class="row-controls">
+                <button class="btn btn-sm" id="btn-test-sound" data-i18n="btn_test_sound">Проверить</button>
+                <label class="toggle"><input type="checkbox" id="sound_enabled" class="autosave" /><span class="toggle-track"></span></label>
+              </div>
+            </div>
           </div>
 
           <div class="group">
             <div class="row">
               <div class="row-info">
-                <div class="row-title" data-i18n="lbl_caps">Fix Accidental CapsLock</div>
-                <div class="row-desc" data-i18n="desc_caps">Fixes пРИВЕТ → Привет when CapsLock is ON (never touches iPHONE)</div>
+                <div class="row-title" data-i18n="lbl_autocap">Заглавная после точки</div>
+                <div class="row-desc" data-i18n="desc_autocap">Делает первую букву заглавной после «. », «! », «? » (не трогает т.д., 1. и URL)</div>
+              </div>
+              <label class="toggle"><input type="checkbox" id="auto_capitalize" class="autosave" /><span class="toggle-track"></span></label>
+            </div>
+            <div class="row">
+              <div class="row-info">
+                <div class="row-title" data-i18n="lbl_caps">Исправлять случайный CapsLock</div>
+                <div class="row-desc" data-i18n="desc_caps">Чинит пРИВЕТ → Привет при включённом CapsLock (не трогает iPHONE)</div>
               </div>
               <label class="toggle"><input type="checkbox" id="caps_lock_fix" class="autosave" /><span class="toggle-track"></span></label>
             </div>
             <div class="row">
               <div class="row-info">
-                <div class="row-title" data-i18n="lbl_typo">Fix Obvious Typos (Opt-in)</div>
-                <div class="row-desc" data-i18n="desc_typo">Correct clear 1-edit slips (првиет → привет). Undo with Ctrl+Z</div>
+                <div class="row-title" data-i18n="lbl_typo">Исправление опечаток (опц.)</div>
+                <div class="row-desc" data-i18n="desc_typo">Поправляет явные опечатки (поробовал → попробовал, начаьт → начать, првиет → привет)</div>
               </div>
               <label class="toggle"><input type="checkbox" id="typo_fix" class="autosave" /><span class="toggle-track"></span></label>
             </div>
             <div class="row">
               <div class="row-info">
-                <div class="row-title" data-i18n="lbl_hyphen">Smart Auto-Hyphen (Opt-in)</div>
-                <div class="row-desc" data-i18n="desc_hyphen">Join mandatory particles (где то → где-то, что нибудь → что-нибудь)</div>
+                <div class="row-title" data-i18n="lbl_hyphen">Умный авто-дефис (опц.)</div>
+                <div class="row-desc" data-i18n="desc_hyphen">Ставит обязательный дефис (что то / чтото → что-то, где то → где-то)</div>
               </div>
               <label class="toggle"><input type="checkbox" id="auto_hyphen" class="autosave" /><span class="toggle-track"></span></label>
             </div>
@@ -531,47 +746,50 @@
           <div class="group">
             <div class="row">
               <div class="row-info">
-                <div class="row-title" data-i18n="lbl_pw">Pause in Password Fields</div>
-                <div class="row-desc" data-i18n="desc_pw">Automatically bypass secure inputs and wipe buffer</div>
+                <div class="row-title" data-i18n="lbl_pw">Пауза в полях паролей</div>
+                <div class="row-desc" data-i18n="desc_pw">Обходит защищённые поля и мгновенно очищает буфер</div>
               </div>
               <label class="toggle"><input type="checkbox" id="pause_in_passwords" class="autosave" /><span class="toggle-track"></span></label>
             </div>
             <div class="row">
               <div class="row-info">
-                <div class="row-title" data-i18n="lbl_games">Pause in Games</div>
-                <div class="row-desc" data-i18n="desc_games">Detects fullscreen, borderless, hidden cursor &amp; Steam/Epic/Riot games</div>
+                <div class="row-title" data-i18n="lbl_games">Пауза в играх</div>
+                <div class="row-desc" data-i18n="desc_games">Полный экран, безрамочный режим, захват курсора и игры Steam/Epic/Riot</div>
               </div>
               <label class="toggle"><input type="checkbox" id="pause_in_games" class="autosave" /><span class="toggle-track"></span></label>
             </div>
             <div class="row">
               <div class="row-info">
-                <div class="row-title" data-i18n="lbl_learn">Learn Exceptions on Undo</div>
-                <div class="row-desc" data-i18n="desc_learn">Add word to local ignore list whenever you press Ctrl+Z</div>
+                <div class="row-title" data-i18n="lbl_learn">Запоминать при отмене</div>
+                <div class="row-desc" data-i18n="desc_learn">Добавляет слово в исключения при нажатии Ctrl+Z</div>
               </div>
               <label class="toggle"><input type="checkbox" id="auto_learn_on_undo" class="autosave" /><span class="toggle-track"></span></label>
             </div>
+          </div>
+
+          <div class="group danger-group">
             <div class="row">
               <div class="row-info">
-                <div class="row-title" data-i18n="lbl_autostart">Start with OS</div>
-                <div class="row-desc" data-i18n="desc_autostart">Launch Layo silently when you sign in</div>
+                <div class="row-title" data-i18n="lbl_reset_all">Сбросить все настройки</div>
+                <div class="row-desc" data-i18n="desc_reset_all">Вернёт все вкладки, хоткеи, сокращения, приложения и исключения к исходным</div>
               </div>
-              <label class="toggle"><input type="checkbox" id="start_with_os" class="autosave" /><span class="toggle-track"></span></label>
+              <button class="btn btn-danger" id="btn-reset-all" data-i18n="btn_reset_all">Сбросить всё</button>
             </div>
           </div>
         </section>
 
         <!-- LANGUAGES -->
         <section class="page" id="page-languages">
-          <h1 data-i18n="lang_title">Languages</h1>
-          <p class="subtitle" data-i18n="lang_sub">Detected dynamically from your OS. Add a new keyboard language in OS settings — Layo picks it up live.</p>
+          <h1 data-i18n="lang_title">Языки</h1>
+          <p class="subtitle" data-i18n="lang_sub">Раскладки читаются прямо из ОС. Новые языки подхватываются на лету без перезапуска.</p>
 
           <div class="group" id="layouts-list"></div>
 
           <div class="group">
             <div class="row">
               <div class="row-info">
-                <div class="row-title" data-i18n="lbl_sens">Detection Sensitivity</div>
-                <div class="row-desc"><span data-i18n="desc_sens">Lower reduces false positives; higher switches shorter words</span> (<span id="sens_val">1.00</span>)</div>
+                <div class="row-title" data-i18n="lbl_sens">Чувствительность</div>
+                <div class="row-desc"><span data-i18n="desc_sens">Ниже — меньше ложных; выше — быстрее на коротких словах</span> (<span id="sens_val">1.00</span>)</div>
               </div>
               <input type="range" id="sensitivity" min="0.5" max="1.5" step="0.05" class="autosave" />
             </div>
@@ -580,61 +798,107 @@
 
         <!-- HOTKEYS -->
         <section class="page" id="page-hotkeys">
-          <h1 data-i18n="hk_title">Hotkeys</h1>
-          <p class="subtitle" data-i18n="hk_sub">Click any field and press your preferred shortcut.</p>
+          <h1 data-i18n="hk_title">Горячие клавиши</h1>
+          <p class="subtitle" data-i18n="hk_sub">Нажми на поле и введи нужную комбинацию клавиш.</p>
 
           <div class="group">
             <div class="row">
               <div class="row-info">
-                <div class="row-title" data-i18n="lbl_hk_conv">Convert Last Word / Selection</div>
-                <div class="row-desc" data-i18n="desc_hk_conv">Converts highlighted phrase or last word (Pause also works)</div>
+                <div class="row-title" data-i18n="lbl_hk_conv">Исправить слово / выделение</div>
+                <div class="row-desc" data-i18n="desc_hk_conv">Конвертирует выделенную фразу или последнее слово (Pause тоже работает)</div>
               </div>
               <input type="text" id="hotkey_convert" class="hotkey-rec" readonly />
             </div>
             <div class="row">
               <div class="row-info">
-                <div class="row-title" data-i18n="lbl_hk_undo">Undo Last Switch</div>
-                <div class="row-desc" data-i18n="desc_hk_undo">Revert replacement, restore layout &amp; ignore word</div>
+                <div class="row-title" data-i18n="lbl_hk_line">Перевести всю последнюю строку</div>
+                <div class="row-desc" data-i18n="desc_hk_line">Переводит до 8 последних слов целиком без выделения (как в Mahou/Punto)</div>
+              </div>
+              <input type="text" id="hotkey_convert_line" class="hotkey-rec" readonly />
+            </div>
+            <div class="row">
+              <div class="row-info">
+                <div class="row-title" data-i18n="lbl_hk_case">Сменить регистр выделенного</div>
+                <div class="row-desc" data-i18n="desc_hk_case">Циклически меняет регистр: привет → ПРИВЕТ → Привет</div>
+              </div>
+              <input type="text" id="hotkey_convert_case" class="hotkey-rec" readonly />
+            </div>
+            <div class="row">
+              <div class="row-info">
+                <div class="row-title" data-i18n="lbl_hk_undo">Отменить последнюю замену</div>
+                <div class="row-desc" data-i18n="desc_hk_undo">Возвращает слово, раскладку и добавляет в исключения</div>
               </div>
               <input type="text" id="hotkey_undo" class="hotkey-rec" readonly />
             </div>
             <div class="row">
               <div class="row-info">
-                <div class="row-title" data-i18n="lbl_hk_pause">Toggle Pause / Active</div>
-                <div class="row-desc" data-i18n="desc_hk_pause">Temporarily suspend automatic switching globally</div>
+                <div class="row-title" data-i18n="lbl_hk_pause">Пауза / Возобновить</div>
+                <div class="row-desc" data-i18n="desc_hk_pause">Временно приостановить автопереключение во всей системе</div>
               </div>
               <input type="text" id="hotkey_pause" class="hotkey-rec" readonly />
+            </div>
+          </div>
+
+          <div class="group">
+            <div class="row">
+              <div class="row-info">
+                <div class="row-title" data-i18n="lbl_dshift">Двойной Shift для конвертации</div>
+                <div class="row-desc" data-i18n="desc_dshift">Быстрое двойное нажатие Shift переводит последнее слово или выделение (как в Caramba/Mahou)</div>
+              </div>
+              <label class="toggle"><input type="checkbox" id="double_shift_switch" class="autosave" /><span class="toggle-track"></span></label>
             </div>
           </div>
         </section>
 
         <!-- APP RULES -->
         <section class="page" id="page-apps">
-          <h1 data-i18n="apps_title">App Rules</h1>
-          <p class="subtitle" data-i18n="apps_sub">Override switching behavior for specific applications (terminals, IDEs, games).</p>
+          <h1 data-i18n="apps_title">Правила приложений</h1>
+          <p class="subtitle" data-i18n="apps_sub">Начни вводить название программы — системные утилиты Windows скрыты, показываются только реальные приложения.</p>
 
           <div class="inline-form">
-            <input type="text" id="new-app-name" placeholder="Process name (e.g. Discord.exe)" />
+            <div class="picker-wrap">
+              <input type="text" id="new-app-name" autocomplete="off" placeholder="Найти приложение (напр. Telegram, Chrome, Word)..." />
+              <div class="picker-dropdown" id="app-picker-dropdown"></div>
+            </div>
             <select id="new-app-mode">
-              <option value="manual_only" data-i18n="mode_manual">Manual Only</option>
-              <option value="auto_fix" data-i18n="mode_auto">Auto-Fix</option>
-              <option value="switch_notify" data-i18n="mode_notify">Switch &amp; Notify</option>
-              <option value="disabled" data-i18n="mode_disabled">Disabled</option>
+              <option value="auto_fix" selected data-i18n="mode_auto">Автоисправление</option>
+              <option value="manual_only" data-i18n="mode_manual">Только по хоткею</option>
+              <option value="switch_notify" data-i18n="mode_notify">Только переключение</option>
+              <option value="disabled" data-i18n="mode_disabled">Выключено</option>
             </select>
-            <button class="btn" id="btn-add-app" data-i18n="btn_add">Add</button>
+            <button class="btn btn-primary" id="btn-add-app" data-i18n="btn_add">Добавить</button>
+          </div>
+
+          <div id="running-apps-block" class="hidden">
+            <div class="sec-label" data-i18n="lbl_running_apps">Сейчас запущены</div>
+            <div class="running-chips" id="running-apps-chips"></div>
           </div>
 
           <div class="group" id="app-rules-list"></div>
         </section>
 
-        <!-- EXCEPTIONS -->
-        <section class="page" id="page-exceptions">
-          <h1 data-i18n="exc_title">Exceptions</h1>
-          <p class="subtitle" data-i18n="exc_sub">Words stored locally in ignore.txt that Layo will never auto-switch.</p>
+        <!-- SNIPPETS -->
+        <section class="page" id="page-snippets">
+          <h1 data-i18n="snip_title">Сокращения</h1>
+          <p class="subtitle" data-i18n="snip_sub">Автоматически разворачивает короткий триггер в длинную фразу по пробелу или Enter (отмена по Ctrl+Z).</p>
 
           <div class="inline-form">
-            <input type="text" id="new-ignore-word" placeholder="Add word to ignore (e.g. kek, git)" />
-            <button class="btn" id="btn-add-ignore" data-i18n="btn_add">Add</button>
+            <input type="text" id="new-snip-trigger" style="flex:0 0 155px;" placeholder="мирэа" />
+            <input type="text" id="new-snip-expansion" placeholder="ФГБОУ ВО «РТУ МИРЭА»" />
+            <button class="btn btn-primary" id="btn-add-snip" data-i18n="btn_add">Добавить</button>
+          </div>
+
+          <div class="group" id="snippets-list"></div>
+        </section>
+
+        <!-- EXCEPTIONS -->
+        <section class="page" id="page-exceptions">
+          <h1 data-i18n="exc_title">Исключения</h1>
+          <p class="subtitle" data-i18n="exc_sub">Слова из локального ignore.txt, которые Layo никогда не трогает.</p>
+
+          <div class="inline-form">
+            <input type="text" id="new-ignore-word" placeholder="Добавить слово в исключения (напр. kek, git)" />
+            <button class="btn btn-primary" id="btn-add-ignore" data-i18n="btn_add">Добавить</button>
           </div>
 
           <div class="group" id="ignore-list"></div>
@@ -642,13 +906,13 @@
 
         <!-- TEST LAB -->
         <section class="page" id="page-testlab">
-          <h1 data-i18n="lab_title">Test Lab</h1>
-          <p class="subtitle" data-i18n="lab_sub">Runs your live Layo engine on whole phrases (try: ghbdtn, z ghbdtn, ult-nj, тут, где то, првиет).</p>
+          <h1 data-i18n="lab_title">Тест-лаборатория</h1>
+          <p class="subtitle" data-i18n="lab_sub">Проверка на живом движке (попробуй: ццц.нфтвуч.кг, привет. как дела, ghbdtn, z ghbdtn, ult-nj, тут).</p>
 
           <div class="group">
             <div class="row">
-              <input type="text" id="test-input" placeholder="ghbdtn, z ghbdtn, ult-nj, тут..." style="flex:1;" />
-              <button class="btn btn-primary" id="btn-run-test" data-i18n="btn_check">Check</button>
+              <input type="text" id="test-input" placeholder="ццц.нфтвуч.кг, привет. как дела, ghbdtn..." style="flex:1;" />
+              <button class="btn btn-primary" id="btn-run-test" data-i18n="btn_check">Проверить</button>
             </div>
             <div class="test-output" id="test-output">...</div>
           </div>
@@ -659,150 +923,231 @@
     </div>
 
     <footer class="footer">
-      <span class="status" id="status-text">Auto-save enabled</span>
-      <button class="btn" id="btn-reset" data-i18n="btn_reset">Reset Defaults</button>
+      <span class="status" id="status-text">Изменения сохраняются автоматически</span>
+      <button class="btn" id="btn-reset-tab" data-i18n="btn_reset_tab">Сбросить вкладку</button>
     </footer>
   </main>
 </div>
 
 <script>
+const POPULAR_APPS = [
+  { label: "Telegram", exe: "Telegram.exe" },
+  { label: "Discord", exe: "Discord.exe" },
+  { label: "Google Chrome", exe: "chrome.exe" },
+  { label: "Microsoft Edge", exe: "msedge.exe" },
+  { label: "Mozilla Firefox", exe: "firefox.exe" },
+  { label: "Yandex Browser", exe: "browser.exe" },
+  { label: "Brave Browser", exe: "brave.exe" },
+  { label: "Opera", exe: "opera.exe" },
+  { label: "Visual Studio Code", exe: "Code.exe" },
+  { label: "Cursor", exe: "Cursor.exe" },
+  { label: "Windows Terminal", exe: "WindowsTerminal.exe" },
+  { label: "Microsoft Word", exe: "WINWORD.EXE" },
+  { label: "Microsoft Excel", exe: "EXCEL.EXE" },
+  { label: "Microsoft PowerPoint", exe: "POWERPNT.EXE" },
+  { label: "Microsoft Outlook", exe: "OUTLOOK.EXE" },
+  { label: "Obsidian", exe: "Obsidian.exe" },
+  { label: "Notion", exe: "Notion.exe" },
+  { label: "Slack", exe: "slack.exe" },
+  { label: "Spotify", exe: "Spotify.exe" },
+  { label: "Steam", exe: "steam.exe" },
+  { label: "IntelliJ IDEA", exe: "idea64.exe" },
+  { label: "PyCharm", exe: "pycharm64.exe" },
+  { label: "CLion", exe: "clion64.exe" },
+  { label: "WebStorm", exe: "webstorm64.exe" },
+  { label: "Notepad++", exe: "notepad++.exe" },
+  { label: "Figma", exe: "Figma.exe" },
+  { label: "Blender", exe: "blender.exe" },
+  { label: "OBS Studio", exe: "obs64.exe" },
+  { label: "Postman", exe: "Postman.exe" },
+  { label: "VLC Media Player", exe: "vlc.exe" }
+];
+
 const I18N = {
-  en: {
-    nav_general: "General", nav_languages: "Languages", nav_hotkeys: "Hotkeys",
-    nav_apps: "App Rules", nav_exceptions: "Exceptions", nav_testlab: "Test Lab",
-    footer_offline: "100% Offline · Zero Telemetry",
-    general_title: "General", general_sub: "Core switching behavior, bubble indicator, and safety guards.",
-    lbl_enable: "Enable Layo", desc_enable: "Monitor keyboard layout in background daemon",
-    lbl_mode: "Switching Mode", desc_mode: "Automatic fix, switch-only, or manual hotkey",
-    mode_auto: "Auto-Fix", mode_notify: "Switch & Notify", mode_manual: "Manual Hotkey Only", mode_disabled: "Disabled",
-    lbl_ui_lang: "Interface Language", desc_ui_lang: "Follows your OS language by default", opt_auto: "Auto (System)",
-    lbl_theme: "Appearance", desc_theme: "Theme for Settings and floating bubble",
-    theme_system: "System (Auto)", theme_light: "Light", theme_dark: "Dark",
-    lbl_osd: "Show Floating Bubble", desc_osd: "Briefly show Sonoma-style badge (EN→RU) above word",
-    lbl_osd_style: "Bubble Style", desc_osd_style: "Compact (EN→RU) or minimal target badge (RU)",
-    osd_compact: "Compact (EN→RU)", osd_micro: "Micro (RU)",
-    lbl_osd_dur: "Bubble Duration", desc_osd_dur: "Visible time",
-    lbl_caps: "Fix Accidental CapsLock", desc_caps: "Fixes пРИВЕТ → Привет when CapsLock is ON (never touches iPHONE)",
-    lbl_typo: "Fix Obvious Typos (Opt-in)", desc_typo: "Correct clear 1-edit slips (првиет → привет, поробовал → попробовал, начаьт → начать). Undo with Ctrl+Z",
-    lbl_hyphen: "Smart Auto-Hyphen (Opt-in)", desc_hyphen: "Fix mandatory hyphens (что то / чтото → что-то, где то → где-то)",
-    lbl_pw: "Pause in Password Fields", desc_pw: "Automatically bypass secure inputs and wipe buffer",
-    lbl_games: "Pause in Games", desc_games: "Detects fullscreen, borderless, cursor-locked & Steam/Epic/Riot games",
-    lbl_learn: "Learn Exceptions on Undo", desc_learn: "Add word to local ignore list whenever you press Ctrl+Z",
-    lbl_autostart: "Start with OS", desc_autostart: "Launch Layo silently when you sign in",
-    lang_title: "Languages", lang_sub: "Detected dynamically from your OS. Add a keyboard language in OS settings — Layo picks it up live.",
-    lbl_sens: "Detection Sensitivity", desc_sens: "Lower reduces false positives; higher switches shorter words",
-    hk_title: "Hotkeys", hk_sub: "Click any field and press your preferred shortcut.",
-    lbl_hk_conv: "Convert Last Word / Selection", desc_hk_conv: "Converts highlighted phrase or last word (Pause also works)",
-    lbl_hk_undo: "Undo Last Switch", desc_hk_undo: "Revert replacement, restore layout & ignore word",
-    lbl_hk_pause: "Toggle Pause / Active", desc_hk_pause: "Temporarily suspend automatic switching globally",
-    apps_title: "App Rules", apps_sub: "Override switching behavior for specific applications (terminals, IDEs, games).",
-    exc_title: "Exceptions", exc_sub: "Words stored locally in ignore.txt that Layo will never auto-switch.",
-    lab_title: "Test Lab", lab_sub: "Runs your live Layo engine on whole phrases (try: ghbdtn, z ghbdtn, ult-nj, тут, где то, првиет).",
-    btn_add: "Add", btn_check: "Check", btn_remove: "Remove", btn_reset: "Reset Defaults",
-    pack_ready: "Pack Ready", keymap_only: "Keymap Only",
-    status_saved: "Saved & applied", status_ready: "Changes auto-save instantly",
-    press_shortcut: "Press keys...", stat_saved: "Saved this session: "
-  },
   ru: {
     nav_general: "Основные", nav_languages: "Языки", nav_hotkeys: "Хоткеи",
-    nav_apps: "Приложения", nav_exceptions: "Исключения", nav_testlab: "Тест-лаб",
+    nav_apps: "Приложения", nav_snippets: "Сокращения", nav_exceptions: "Исключения", nav_testlab: "Тест-лаб",
     footer_offline: "100% Офлайн · Без телеметрии",
-    general_title: "Основные", general_sub: "Режим переключения, стиль баббла и защита контекста.",
+    general_title: "Основные", general_sub: "Автозапуск, индикация, звук и умные функции набора.",
     lbl_enable: "Включить Layo", desc_enable: "Автоматическое отслеживание раскладки в фоне",
+    state_on: "Активен", state_off: "Пауза",
+    lbl_autostart: "Автозапуск", desc_autostart: "Запускать Layo автоматически при входе в систему",
     lbl_mode: "Режим работы", desc_mode: "Автоисправление, только переключение или ручной хоткей",
-    mode_auto: "Автоисправление", mode_notify: "Переключение + баббл", mode_manual: "Только по хоткею", mode_disabled: "Выключено",
-    lbl_ui_lang: "Язык интерфейса", desc_ui_lang: "По умолчанию определяется из системы", opt_auto: "Авто (система)",
-    lbl_theme: "Тема оформления", desc_theme: "Тема окна настроек и плавающего баббла",
+    mode_auto: "Автоисправление", mode_notify: "Только переключение", mode_manual: "Только по хоткею", mode_disabled: "Выключено",
+    lbl_ui_lang: "Язык интерфейса", desc_ui_lang: "Русский по умолчанию, можно переключить в любой момент", opt_auto: "Авто (система)",
+    lbl_theme: "Тема оформления", desc_theme: "Стиль окна настроек и плавающего индикатора",
     theme_system: "Системная (Авто)", theme_light: "Светлая", theme_dark: "Тёмная",
-    lbl_osd: "Плавающий баббл", desc_osd: "Короткий индикатор (EN→RU) справа сверху от слова",
+    lbl_indicator: "Визуальный индикатор", desc_indicator: "Тонкая вспышка 1–2 px по краям экрана (зелёный — раскладка, красный — отмена, белый — правка)",
+    ind_edge: "Подсветка краёв (1–2 px)", ind_bubble: "Плавающий баббл", ind_both: "Края + баббл", ind_none: "Выключено",
     lbl_osd_style: "Стиль баббла", desc_osd_style: "Компактный (EN→RU) или мини-бейдж (RU)",
     osd_compact: "Компактный (EN→RU)", osd_micro: "Мини (RU)",
-    lbl_osd_dur: "Время показа", desc_osd_dur: "Длительность показа",
+    lbl_osd_dur: "Время показа баббла", desc_osd_dur: "Длительность",
+    lbl_sound: "Звук переключения", desc_sound: "Короткий мягкий сигнал (45 мс) при смене раскладки, правке или отмене",
+    btn_test_sound: "Проверить",
+    lbl_autocap: "Заглавная после точки", desc_autocap: "Делает первую букву заглавной после «. », «! », «? » (не трогает т.д., 1. и URL)",
     lbl_caps: "Исправлять случайный CapsLock", desc_caps: "Чинит пРИВЕТ → Привет при включённом CapsLock (не трогает iPHONE)",
-    lbl_typo: "Исправление опечаток (опц.)", desc_typo: "Поправляет явные опечатки (првиет → привет, поробовал → попробовал, начаьт → начать). Отмена по Ctrl+Z",
-    lbl_hyphen: "Умный авто-дефис (опц.)", desc_hyphen: "Исправляет обязательные дефисы (что то / чтото → что-то, где то → где-то)",
-    lbl_pw: "Пауза в полях паролей", desc_pw: "Обходит защищённые поля и очищает буфер",
-    lbl_games: "Пауза в играх", desc_games: "Определяет полный экран, безрамочный режим, захват курсора и игры Steam/Epic/Riot",
+    lbl_typo: "Исправление опечаток (опц.)", desc_typo: "Поправляет явные опечатки (поробовал → попробовал, начаьт → начать, првиет → привет)",
+    lbl_hyphen: "Умный авто-дефис (опц.)", desc_hyphen: "Ставит обязательный дефис (что то / чтото → что-то, где то → где-то)",
+    lbl_pw: "Пауза в полях паролей", desc_pw: "Обходит защищённые поля и мгновенно очищает буфер",
+    lbl_games: "Пауза в играх", desc_games: "Полный экран, безрамочный режим, захват курсора и игры Steam/Epic/Riot",
     lbl_learn: "Запоминать при отмене", desc_learn: "Добавляет слово в исключения при нажатии Ctrl+Z",
-    lbl_autostart: "Запускать с ОС", desc_autostart: "Тихий запуск Layo при входе в систему",
+    lbl_reset_all: "Сбросить все настройки", desc_reset_all: "Вернёт все вкладки, хоткеи, сокращения, приложения и исключения к исходным",
+    btn_reset_all: "Сбросить всё", btn_reset_all_confirm: "Точно сбросить всё?",
     lang_title: "Языки", lang_sub: "Раскладки читаются прямо из ОС. Новые языки подхватываются на лету без перезапуска.",
     lbl_sens: "Чувствительность", desc_sens: "Ниже — меньше ложных; выше — быстрее на коротких словах",
     hk_title: "Горячие клавиши", hk_sub: "Нажми на поле и введи нужную комбинацию клавиш.",
     lbl_hk_conv: "Исправить слово / выделение", desc_hk_conv: "Конвертирует выделенную фразу или последнее слово (Pause тоже работает)",
+    lbl_hk_line: "Перевести всю последнюю строку", desc_hk_line: "Переводит до 8 последних слов целиком без выделения (как в Mahou/Punto)",
+    lbl_hk_case: "Сменить регистр выделенного", desc_hk_case: "Циклически меняет регистр: привет → ПРИВЕТ → Привет",
     lbl_hk_undo: "Отменить последнюю замену", desc_hk_undo: "Возвращает слово, раскладку и добавляет в исключения",
-    lbl_hk_pause: "Пауза / Возобновить", desc_hk_pause: "Временно приостановить автопереключение",
-    apps_title: "Правила приложений", apps_sub: "Свой режим для конкретных программ (терминалы, IDE, игры).",
+    lbl_hk_pause: "Пауза / Возобновить", desc_hk_pause: "Временно приостановить автопереключение во всей системе",
+    lbl_dshift: "Двойной Shift для конвертации", desc_dshift: "Быстрое двойное нажатие Shift переводит последнее слово или выделение (как в Caramba/Mahou)",
+    apps_title: "Правила приложений", apps_sub: "Начни вводить название программы — системные утилиты Windows скрыты, показываются только реальные приложения.",
+    lbl_running_apps: "Сейчас запущены",
+    snip_title: "Сокращения", snip_sub: "Автоматически разворачивает короткий триггер в длинную фразу по пробелу или Enter (отмена по Ctrl+Z).",
+    snip_empty: "Пока пусто. Например: «мирэа» → «ФГБОУ ВО «РТУ МИРЭА»»",
     exc_title: "Исключения", exc_sub: "Слова из локального ignore.txt, которые Layo никогда не трогает.",
-    lab_title: "Тест-лаборатория", lab_sub: "Проверка на живом движке целыми фразами (попробуй: ghbdtn, z ghbdtn, ult-nj, тут, где то, првиет).",
-    btn_add: "Добавить", btn_check: "Проверить", btn_remove: "Удалить", btn_reset: "Сбросить настройки",
+    lab_title: "Тест-лаборатория", lab_sub: "Проверка на живом движке (попробуй: ццц.нфтвуч.кг, привет. как дела, ghbdtn, z ghbdtn, ult-nj, тут).",
+    btn_add: "Добавить", btn_check: "Проверить", btn_remove: "Удалить", btn_reset_tab: "Сбросить вкладку",
     pack_ready: "Пак активен", keymap_only: "Только раскладка",
     status_saved: "Сохранено и применено", status_ready: "Изменения сохраняются автоматически",
-    press_shortcut: "Нажми клавиши...", stat_saved: "Исправлено за сессию: "
+    status_tab_reset: "Вкладка сброшена", status_all_reset: "Все настройки сброшены",
+    press_shortcut: "Нажми клавиши...", stat_saved: "Исправлено за сессию: ",
+    ph_app: "Найти приложение (напр. Telegram, Chrome, Word)...",
+    ph_ignore: "Добавить слово в исключения (напр. kek, git)"
+  },
+  en: {
+    nav_general: "General", nav_languages: "Languages", nav_hotkeys: "Hotkeys",
+    nav_apps: "App Rules", nav_snippets: "Snippets", nav_exceptions: "Exceptions", nav_testlab: "Test Lab",
+    footer_offline: "100% Offline · Zero Telemetry",
+    general_title: "General", general_sub: "Autostart, visual indicator, audio chime, and smart typing features.",
+    lbl_enable: "Enable Layo", desc_enable: "Monitor keyboard layout automatically in background",
+    state_on: "Active", state_off: "Paused",
+    lbl_autostart: "Autostart", desc_autostart: "Launch Layo automatically when you sign in",
+    lbl_mode: "Switching Mode", desc_mode: "Automatic fix, switch-only, or manual hotkey",
+    mode_auto: "Auto-Fix", mode_notify: "Switch Only", mode_manual: "Manual Hotkey Only", mode_disabled: "Disabled",
+    lbl_ui_lang: "Interface Language", desc_ui_lang: "Russian by default, switch anytime", opt_auto: "Auto (System)",
+    lbl_theme: "Appearance", desc_theme: "Theme for Settings window and floating bubble",
+    theme_system: "System (Auto)", theme_light: "Light", theme_dark: "Dark",
+    lbl_indicator: "Visual Indicator", desc_indicator: "Subtle 1–2 px screen-edge flash (green: switch, red: undo, white: fix)",
+    ind_edge: "Screen-Edge Glow (1–2 px)", ind_bubble: "Floating Bubble", ind_both: "Edge Glow + Bubble", ind_none: "Off",
+    lbl_osd_style: "Bubble Style", desc_osd_style: "Compact (EN→RU) or minimal target badge (RU)",
+    osd_compact: "Compact (EN→RU)", osd_micro: "Micro (RU)",
+    lbl_osd_dur: "Bubble Duration", desc_osd_dur: "Visible time",
+    lbl_sound: "Switch Sound", desc_sound: "Short pleasant chime (45 ms) on switch, fix, or undo",
+    btn_test_sound: "Test",
+    lbl_autocap: "Auto-Capitalize After Period", desc_autocap: "Capitalize first letter after '. ', '! ', '? ' (skips abbreviations, numbers & URLs)",
+    lbl_caps: "Fix Accidental CapsLock", desc_caps: "Fixes пРИВЕТ → Привет when CapsLock is ON (never touches iPHONE)",
+    lbl_typo: "Fix Obvious Typos (Opt-in)", desc_typo: "Correct clear 1-edit slips (првиет → привет, поробовал → попробовал)",
+    lbl_hyphen: "Smart Auto-Hyphen (Opt-in)", desc_hyphen: "Fix mandatory hyphens (что то / чтото → что-то, где то → где-то)",
+    lbl_pw: "Pause in Password Fields", desc_pw: "Automatically bypass secure inputs and wipe buffer",
+    lbl_games: "Pause in Games", desc_games: "Fullscreen, borderless, cursor-locked & Steam/Epic/Riot games",
+    lbl_learn: "Learn Exceptions on Undo", desc_learn: "Add word to local ignore list whenever you press Ctrl+Z",
+    lbl_reset_all: "Reset All Settings", desc_reset_all: "Restore all tabs, hotkeys, snippets, app rules, and exceptions to defaults",
+    btn_reset_all: "Reset Everything", btn_reset_all_confirm: "Confirm Full Reset?",
+    lang_title: "Languages", lang_sub: "Detected dynamically from your OS. New keyboard languages load live.",
+    lbl_sens: "Detection Sensitivity", desc_sens: "Lower reduces false positives; higher switches shorter words",
+    hk_title: "Hotkeys", hk_sub: "Click any field and press your preferred shortcut.",
+    lbl_hk_conv: "Convert Last Word / Selection", desc_hk_conv: "Converts highlighted phrase or last word (Pause also works)",
+    lbl_hk_line: "Convert Whole Last Line", desc_hk_line: "Converts up to 8 recent words without selecting (Mahou/Punto style)",
+    lbl_hk_case: "Cycle Selection Case", desc_hk_case: "Cycles highlighted text case: hello → HELLO → Hello",
+    lbl_hk_undo: "Undo Last Switch", desc_hk_undo: "Revert replacement, restore layout & ignore word",
+    lbl_hk_pause: "Toggle Pause / Active", desc_hk_pause: "Temporarily suspend automatic switching globally",
+    lbl_dshift: "Double-Shift Convert", desc_dshift: "Quickly double-tap Shift to convert last word or selection (Caramba/Mahou style)",
+    apps_title: "App Rules", apps_sub: "Search real user apps — Windows system utilities are filtered out automatically.",
+    lbl_running_apps: "Running Now",
+    snip_title: "Snippets", snip_sub: "Expand short triggers into full phrases on Space or Enter (Ctrl+Z reverts).",
+    snip_empty: "No snippets yet. Example: \"rtu\" → \"RTU MIREA University\"",
+    exc_title: "Exceptions", exc_sub: "Words stored locally in ignore.txt that Layo will never auto-switch.",
+    lab_title: "Test Lab", lab_sub: "Runs your live engine (try: ццц.нфтвуч.кг, привет. как дела, ghbdtn, z ghbdtn).",
+    btn_add: "Add", btn_check: "Check", btn_remove: "Remove", btn_reset_tab: "Reset Tab",
+    pack_ready: "Pack Ready", keymap_only: "Keymap Only",
+    status_saved: "Saved & applied", status_ready: "Changes auto-save instantly",
+    status_tab_reset: "Tab restored to defaults", status_all_reset: "All settings restored",
+    press_shortcut: "Press keys...", stat_saved: "Fixed this session: ",
+    ph_app: "Search app (e.g. Telegram, Chrome, Word)...",
+    ph_ignore: "Add word to ignore (e.g. kek, git)"
   },
   uk: {
     nav_general: "Основні", nav_languages: "Мови", nav_hotkeys: "Клавіші",
-    nav_apps: "Програми", nav_exceptions: "Винятки", nav_testlab: "Тест-лаб",
+    nav_apps: "Програми", nav_snippets: "Скорочення", nav_exceptions: "Винятки", nav_testlab: "Тест-лаб",
     footer_offline: "100% Офлайн · Без телеметрії",
-    general_title: "Основні", general_sub: "Режим перемикання, індикатор та захист контексту.",
-    lbl_enable: "Увімкнути Layo", desc_enable: "Відстеження розкладки у фоні",
-    lbl_mode: "Режим роботи", desc_mode: "Автовиправлення, перемикання або гаряча клавіша",
-    mode_auto: "Автовиправлення", mode_notify: "Перемикання + індикатор", mode_manual: "Тільки гаряча клавіша", mode_disabled: "Вимкнено",
-    lbl_ui_lang: "Мова інтерфейсу", desc_ui_lang: "За замовчуванням визначається з ОС", opt_auto: "Авто (система)",
-    lbl_theme: "Тема", desc_theme: "Тема налаштувань та плаваючого індикатора",
-    theme_system: "Системна (Авто)", theme_light: "Світла", theme_dark: "Темна",
-    btn_add: "Додати", btn_check: "Перевірити", btn_remove: "Видалити", btn_reset: "Скинути",
-    status_saved: "Збережено", status_ready: "Зміни зберігаються автоматично",
-    press_shortcut: "Натисніть клавіші...", stat_saved: "Виправлено за сесію: "
+    general_title: "Основні", lbl_enable: "Увімкнути Layo", lbl_autostart: "Автозапуск",
+    state_on: "Активний", state_off: "Пауза",
+    btn_add: "Додати", btn_check: "Перевірити", btn_remove: "Видалити",
+    btn_reset_tab: "Скинути вкладку", btn_reset_all: "Скинути все", btn_test_sound: "Перевірити",
+    status_saved: "Збережено", status_ready: "Зміни зберігаються автоматично"
   },
   de: {
     nav_general: "Allgemein", nav_languages: "Sprachen", nav_hotkeys: "Tastenkürzel",
-    nav_apps: "Apps", nav_exceptions: "Ausnahmen", nav_testlab: "Testlabor",
-    general_title: "Allgemein", lbl_ui_lang: "Sprache", lbl_theme: "Design",
-    btn_add: "Hinzufügen", btn_check: "Prüfen", btn_remove: "Entfernen", btn_reset: "Zurücksetzen",
-    status_saved: "Gespeichert", status_ready: "Änderungen werden automatisch gespeichert"
+    nav_apps: "Apps", nav_snippets: "Kürzel", nav_exceptions: "Ausnahmen", nav_testlab: "Testlabor",
+    lbl_autostart: "Autostart", btn_add: "Hinzufügen", btn_check: "Prüfen", btn_remove: "Entfernen",
+    btn_reset_tab: "Tab zurücksetzen", btn_reset_all: "Alles zurücksetzen"
   },
   es: {
     nav_general: "General", nav_languages: "Idiomas", nav_hotkeys: "Atajos",
-    nav_apps: "Aplicaciones", nav_exceptions: "Excepciones", nav_testlab: "Laboratorio",
-    general_title: "General", lbl_ui_lang: "Idioma", lbl_theme: "Tema",
-    btn_add: "Añadir", btn_check: "Probar", btn_remove: "Eliminar", btn_reset: "Restablecer",
-    status_saved: "Guardado", status_ready: "Guardado automático activo"
+    nav_apps: "Aplicaciones", nav_snippets: "Abreviaturas", nav_exceptions: "Excepciones", nav_testlab: "Laboratorio",
+    lbl_autostart: "Inicio automático", btn_add: "Añadir", btn_check: "Probar", btn_remove: "Eliminar",
+    btn_reset_tab: "Restablecer pestaña", btn_reset_all: "Restablecer todo"
   },
   fr: {
     nav_general: "Général", nav_languages: "Langues", nav_hotkeys: "Raccourcis",
-    nav_apps: "Applications", nav_exceptions: "Exceptions", nav_testlab: "Test",
-    general_title: "Général", lbl_ui_lang: "Langue", lbl_theme: "Thème",
-    btn_add: "Ajouter", btn_check: "Tester", btn_remove: "Supprimer", btn_reset: "Réinitialiser",
-    status_saved: "Enregistré", status_ready: "Enregistrement automatique"
+    nav_apps: "Applications", nav_snippets: "Raccourcis texte", nav_exceptions: "Exceptions", nav_testlab: "Test",
+    lbl_autostart: "Démarrage auto", btn_add: "Ajouter", btn_check: "Tester", btn_remove: "Supprimer",
+    btn_reset_tab: "Réinitialiser l'onglet", btn_reset_all: "Tout réinitialiser"
   },
   zh: {
     nav_general: "常规", nav_languages: "语言", nav_hotkeys: "快捷键",
-    nav_apps: "应用规则", nav_exceptions: "例外词", nav_testlab: "测试实验室",
-    general_title: "常规", lbl_ui_lang: "界面语言", lbl_theme: "外观主题",
-    btn_add: "添加", btn_check: "检测", btn_remove: "删除", btn_reset: "恢复默认",
-    status_saved: "已保存并生效", status_ready: "更改自动保存"
+    nav_apps: "应用规则", nav_snippets: "短语缩写", nav_exceptions: "例外词", nav_testlab: "测试实验室",
+    lbl_autostart: "开机自启", btn_add: "添加", btn_check: "检测", btn_remove: "删除",
+    btn_reset_tab: "重置当前页", btn_reset_all: "重置全部"
   },
   ar: {
     nav_general: "عام", nav_languages: "اللغات", nav_hotkeys: "الاختصارات",
-    nav_apps: "التطبيقات", nav_exceptions: "الاستثناءات", nav_testlab: "مختبر الفحص",
-    general_title: "عام", lbl_ui_lang: "لغة الواجهة", lbl_theme: "المظهر",
-    btn_add: "إضافة", btn_check: "فحص", btn_remove: "حذف", btn_reset: "إعادة تعيين",
-    status_saved: "تم الحفظ", status_ready: "حفظ تلقائي"
+    nav_apps: "التطبيقات", nav_snippets: "الاختصارات النصية", nav_exceptions: "الاستثناءات", nav_testlab: "مختبر الفحص",
+    lbl_autostart: "تشغيل تلقائي", btn_add: "إضافة", btn_check: "فحص", btn_remove: "حذف",
+    btn_reset_tab: "إعادة ضبط التبويب", btn_reset_all: "إعادة ضبط الكل"
   }
 };
 
-let state = { system_lang: 'en', fixed_count: 0, config: {}, layouts: [], ignore_words: [] };
+let state = { system_lang: 'ru', fixed_count: 0, config: {}, layouts: [], running_apps: [], ignore_words: [] };
+let activeTab = 'general';
 let saveTimer = null;
+let resetAllConfirmTimer = null;
 
 function activeLang() {
-  const pref = (state.config.ui_lang || 'auto').toLowerCase();
-  const code = pref === 'auto' ? (state.system_lang || 'en') : pref;
+  const pref = (state.config.ui_lang || 'ru').toLowerCase();
+  const code = pref === 'auto' ? (state.system_lang || 'ru') : pref;
   return I18N[code] ? code : 'en';
 }
 
 function t(key) {
   const lang = activeLang();
-  return (I18N[lang] && I18N[lang][key]) || I18N.en[key] || key;
+  return (I18N[lang] && I18N[lang][key]) || I18N.en[key] || I18N.ru[key] || key;
+}
+
+function updateMasterPill() {
+  const pill = document.getElementById('master-status-pill');
+  const on = document.getElementById('enabled').checked;
+  pill.className = 'state-pill ' + (on ? 'on' : 'off');
+  pill.textContent = on ? t('state_on') : t('state_off');
+}
+
+function updateIndicatorVisibility() {
+  const style = document.getElementById('indicator_style').value;
+  const showBubbleOpts = style === 'bubble' || style === 'both';
+  document.querySelectorAll('.bubble-opt').forEach(el => {
+    el.classList.toggle('hidden', !showBubbleOpts);
+  });
+}
+
+function updateNavCounts() {
+  const appsCnt = (state.config.app_rules || []).length;
+  const snipCnt = (state.config.snippets || []).length;
+  const excCnt = (state.ignore_words || []).length;
+  document.getElementById('nav-apps-cnt').textContent = appsCnt ? appsCnt : '';
+  document.getElementById('nav-snip-cnt').textContent = snipCnt ? snipCnt : '';
+  document.getElementById('nav-exc-cnt').textContent = excCnt ? excCnt : '';
 }
 
 function applyI18n() {
@@ -813,13 +1158,19 @@ function applyI18n() {
     const key = el.getAttribute('data-i18n');
     el.textContent = t(key);
   });
+  document.getElementById('new-app-name').placeholder = t('ph_app');
+  document.getElementById('new-ignore-word').placeholder = t('ph_ignore');
   if (state.fixed_count > 0) {
     const sl = document.getElementById('stat-line');
     sl.style.display = 'block';
     sl.textContent = t('stat_saved') + state.fixed_count;
   }
+  updateMasterPill();
+  updateNavCounts();
   renderLayouts();
+  renderRunningChips();
   renderAppRules();
+  renderSnippets();
   renderIgnores();
 }
 
@@ -833,10 +1184,12 @@ function applyTheme(theme) {
 
 document.querySelectorAll('.nav-btn').forEach(btn => {
   btn.addEventListener('click', () => {
+    activeTab = btn.dataset.page;
     document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
     document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
     btn.classList.add('active');
-    document.getElementById('page-' + btn.dataset.page).classList.add('active');
+    document.getElementById('page-' + activeTab).classList.add('active');
+    document.getElementById('btn-reset-tab').classList.toggle('hidden', activeTab === 'testlab');
   });
 });
 
@@ -844,50 +1197,70 @@ function hydrate(initial) {
   state = initial;
   const c = state.config;
   document.getElementById('enabled').checked = !!c.enabled;
+  document.getElementById('start_with_os').checked = c.start_with_os !== false;
   document.getElementById('mode').value = c.mode || 'auto_fix';
-  document.getElementById('ui_lang').value = c.ui_lang || 'auto';
+  document.getElementById('ui_lang').value = c.ui_lang || 'ru';
   document.getElementById('theme').value = c.theme || 'system';
-  document.getElementById('show_osd').checked = !!c.show_osd;
+  document.getElementById('indicator_style').value = c.indicator_style || 'edge_glow';
   document.getElementById('osd_style').value = c.osd_style || 'compact';
   document.getElementById('osd_duration_ms').value = c.osd_duration_ms || 750;
   document.getElementById('osd_dur_val').textContent = c.osd_duration_ms || 750;
+  document.getElementById('sound_enabled').checked = c.sound_enabled !== false;
+  document.getElementById('auto_capitalize').checked = c.auto_capitalize !== false;
   document.getElementById('caps_lock_fix').checked = c.caps_lock_fix !== false;
   document.getElementById('typo_fix').checked = !!c.typo_fix;
   document.getElementById('auto_hyphen').checked = !!c.auto_hyphen;
+  document.getElementById('double_shift_switch').checked = !!c.double_shift_switch;
   document.getElementById('pause_in_passwords').checked = !!c.pause_in_passwords;
   document.getElementById('pause_in_games').checked = !!c.pause_in_games;
   document.getElementById('auto_learn_on_undo').checked = !!c.auto_learn_on_undo;
-  document.getElementById('start_with_os').checked = !!c.start_with_os;
   document.getElementById('sensitivity').value = c.sensitivity || 1.0;
   document.getElementById('sens_val').textContent = Number(c.sensitivity || 1.0).toFixed(2);
   document.getElementById('hotkey_convert').value = c.hotkey_convert || 'Ctrl+Shift+Space';
+  document.getElementById('hotkey_convert_line').value = c.hotkey_convert_line || 'Shift+Pause';
+  document.getElementById('hotkey_convert_case').value = c.hotkey_convert_case || 'Ctrl+Shift+U';
   document.getElementById('hotkey_undo').value = c.hotkey_undo || 'Ctrl+Z';
   document.getElementById('hotkey_pause').value = c.hotkey_pause || 'Ctrl+Alt+P';
+  updateIndicatorVisibility();
   applyTheme(c.theme || 'system');
   applyI18n();
   document.getElementById('status-text').textContent = t('status_ready');
 }
 
+function flashStatus(msg) {
+  const st = document.getElementById('status-text');
+  st.textContent = msg;
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => { st.textContent = t('status_ready'); }, 1800);
+}
+
 function saveNow() {
   state.config.enabled = document.getElementById('enabled').checked;
+  state.config.start_with_os = document.getElementById('start_with_os').checked;
   state.config.mode = document.getElementById('mode').value;
   state.config.ui_lang = document.getElementById('ui_lang').value;
   state.config.theme = document.getElementById('theme').value;
-  state.config.show_osd = document.getElementById('show_osd').checked;
+  state.config.indicator_style = document.getElementById('indicator_style').value;
+  state.config.show_osd = state.config.indicator_style !== 'none';
   state.config.osd_style = document.getElementById('osd_style').value;
   state.config.osd_duration_ms = Number(document.getElementById('osd_duration_ms').value);
+  state.config.sound_enabled = document.getElementById('sound_enabled').checked;
+  state.config.auto_capitalize = document.getElementById('auto_capitalize').checked;
   state.config.caps_lock_fix = document.getElementById('caps_lock_fix').checked;
   state.config.typo_fix = document.getElementById('typo_fix').checked;
   state.config.auto_hyphen = document.getElementById('auto_hyphen').checked;
+  state.config.double_shift_switch = document.getElementById('double_shift_switch').checked;
   state.config.pause_in_passwords = document.getElementById('pause_in_passwords').checked;
   state.config.pause_in_games = document.getElementById('pause_in_games').checked;
   state.config.auto_learn_on_undo = document.getElementById('auto_learn_on_undo').checked;
-  state.config.start_with_os = document.getElementById('start_with_os').checked;
   state.config.sensitivity = Number(document.getElementById('sensitivity').value);
   state.config.hotkey_convert = document.getElementById('hotkey_convert').value.trim() || 'Ctrl+Shift+Space';
+  state.config.hotkey_convert_line = document.getElementById('hotkey_convert_line').value.trim() || 'Shift+Pause';
+  state.config.hotkey_convert_case = document.getElementById('hotkey_convert_case').value.trim() || 'Ctrl+Shift+U';
   state.config.hotkey_undo = document.getElementById('hotkey_undo').value.trim() || 'Ctrl+Z';
   state.config.hotkey_pause = document.getElementById('hotkey_pause').value.trim() || 'Ctrl+Alt+P';
 
+  updateIndicatorVisibility();
   applyTheme(state.config.theme);
   applyI18n();
 
@@ -895,10 +1268,7 @@ function saveNow() {
     config: state.config,
     ignore_words: state.ignore_words
   }));
-  const st = document.getElementById('status-text');
-  st.textContent = t('status_saved');
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => { st.textContent = t('status_ready'); }, 1800);
+  flashStatus(t('status_saved'));
 }
 
 document.querySelectorAll('.autosave').forEach(el => {
@@ -910,8 +1280,11 @@ document.getElementById('osd_duration_ms').addEventListener('input', e => {
 document.getElementById('sensitivity').addEventListener('input', e => {
   document.getElementById('sens_val').textContent = Number(e.target.value).toFixed(2);
 });
+document.getElementById('btn-test-sound').addEventListener('click', () => {
+  window.ipc.postMessage('TEST_SOUND');
+});
 
-// Interactive shortcut recorder
+// Interactive shortcut recorder (layout-independent via e.code)
 document.querySelectorAll('.hotkey-rec').forEach(input => {
   input.addEventListener('focus', () => {
     input.dataset.prev = input.value;
@@ -928,14 +1301,12 @@ document.querySelectorAll('.hotkey-rec').forEach(input => {
     e.preventDefault();
     e.stopPropagation();
     if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return;
-    // Bare Escape cancels recording cleanly
     if (e.code === 'Escape' && !e.ctrlKey && !e.altKey && !e.shiftKey) {
       input.value = input.dataset.prev || '';
       input.classList.remove('recording');
       input.blur();
       return;
     }
-    // Map physical `e.code` so recording works identically on RU, UK, AR, HE, and EN layouts!
     let mainKey = null;
     if (/^Key[A-Z]$/.test(e.code)) mainKey = e.code.slice(3);
     else if (/^Digit[0-9]$/.test(e.code)) mainKey = e.code.slice(5);
@@ -946,7 +1317,6 @@ document.querySelectorAll('.hotkey-rec').forEach(input => {
     else if (e.code === 'Escape') mainKey = 'Esc';
     if (!mainKey) return;
 
-    // Require at least one modifier for alphanumeric/Space/Tab keys (never hijack plain typing!)
     const needsMod = !(['Pause', 'Esc'].includes(mainKey) || /^F([1-9]|1[0-2])$/.test(mainKey));
     if (needsMod && !e.ctrlKey && !e.altKey) return;
 
@@ -960,6 +1330,113 @@ document.querySelectorAll('.hotkey-rec').forEach(input => {
     input.blur();
     saveNow();
   });
+});
+
+// Searchable App Picker (combines live running user apps + curated catalog; zero Windows OS junk!)
+function combinedAppCatalog() {
+  const seen = new Set();
+  const list = [];
+  for (const r of (state.running_apps || [])) {
+    const k = r.exe.toLowerCase();
+    if (!seen.has(k)) {
+      seen.add(k);
+      list.push({ label: r.label, exe: r.exe, running: true });
+    }
+  }
+  for (const p of POPULAR_APPS) {
+    const k = p.exe.toLowerCase();
+    if (!seen.has(k)) {
+      seen.add(k);
+      list.push({ label: p.label, exe: p.exe, running: false });
+    }
+  }
+  return list;
+}
+
+function addAppRuleByExe(exeName) {
+  const clean = exeName.trim();
+  if (!clean) return;
+  const mode = document.getElementById('new-app-mode').value || 'auto_fix';
+  const rules = state.config.app_rules || (state.config.app_rules = []);
+  const existing = rules.find(r => r.process_name.toLowerCase() === clean.toLowerCase());
+  if (existing) {
+    existing.mode = mode;
+  } else {
+    rules.unshift({ process_name: clean, mode });
+  }
+  document.getElementById('new-app-name').value = '';
+  closeAppDropdown();
+  saveNow();
+}
+
+function renderRunningChips() {
+  const block = document.getElementById('running-apps-block');
+  const wrap = document.getElementById('running-apps-chips');
+  const existing = new Set((state.config.app_rules || []).map(r => r.process_name.toLowerCase()));
+  const avail = (state.running_apps || []).filter(a => !existing.has(a.exe.toLowerCase())).slice(0, 10);
+  if (!avail.length) {
+    block.classList.add('hidden');
+    return;
+  }
+  block.classList.remove('hidden');
+  wrap.innerHTML = avail.map(a => `
+    <button class="app-chip" onclick="addAppRuleByExe(${JSON.stringify(a.exe).replace(/"/g, '&quot;')})">
+      <span class="live-dot"></span>
+      <span>${escapeHtml(a.label)}</span>
+    </button>
+  `).join('');
+}
+
+const appInput = document.getElementById('new-app-name');
+const appDrop = document.getElementById('app-picker-dropdown');
+
+function openAppDropdown() {
+  const q = appInput.value.trim().toLowerCase();
+  const matches = combinedAppCatalog().filter(item =>
+    !q || item.label.toLowerCase().includes(q) || item.exe.toLowerCase().includes(q)
+  ).slice(0, 10);
+
+  if (!matches.length) {
+    appDrop.classList.remove('open');
+    return;
+  }
+  appDrop.innerHTML = matches.map(m => `
+    <div class="picker-item" data-exe="${escapeHtml(m.exe)}">
+      <div class="picker-left">
+        <span class="live-dot ${m.running ? '' : 'idle'}"></span>
+        <span class="picker-name">${escapeHtml(m.label)}</span>
+      </div>
+      <span class="picker-exe">${escapeHtml(m.exe)}</span>
+    </div>
+  `).join('');
+  appDrop.querySelectorAll('.picker-item').forEach(row => {
+    row.addEventListener('mousedown', e => {
+      e.preventDefault();
+      addAppRuleByExe(row.dataset.exe);
+    });
+  });
+  appDrop.classList.add('open');
+}
+
+function closeAppDropdown() {
+  appDrop.classList.remove('open');
+}
+
+appInput.addEventListener('focus', openAppDropdown);
+appInput.addEventListener('input', openAppDropdown);
+appInput.addEventListener('blur', () => setTimeout(closeAppDropdown, 120));
+appInput.addEventListener('keydown', e => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    const first = appDrop.querySelector('.picker-item');
+    if (first && appDrop.classList.contains('open') && appInput.value.trim() && !appInput.value.includes('.')) {
+      addAppRuleByExe(first.dataset.exe);
+    } else {
+      addAppRuleByExe(appInput.value);
+    }
+  } else if (e.key === 'Escape') {
+    closeAppDropdown();
+  }
 });
 
 function renderLayouts() {
@@ -988,8 +1465,8 @@ function renderAppRules() {
       <div class="row-title">${escapeHtml(r.process_name)}</div>
       <div style="display:flex; gap:8px; align-items:center;">
         <select onchange="state.config.app_rules[${i}].mode = this.value; saveNow();">
-          <option value="manual_only" ${r.mode==='manual_only'?'selected':''}>${t('mode_manual')}</option>
           <option value="auto_fix" ${r.mode==='auto_fix'?'selected':''}>${t('mode_auto')}</option>
+          <option value="manual_only" ${r.mode==='manual_only'?'selected':''}>${t('mode_manual')}</option>
           <option value="switch_notify" ${r.mode==='switch_notify'?'selected':''}>${t('mode_notify')}</option>
           <option value="disabled" ${r.mode==='disabled'?'selected':''}>${t('mode_disabled')}</option>
         </select>
@@ -1001,6 +1478,30 @@ function renderAppRules() {
 
 function removeAppRule(idx) {
   state.config.app_rules.splice(idx, 1);
+  saveNow();
+}
+
+function renderSnippets() {
+  const el = document.getElementById('snippets-list');
+  const list = state.config.snippets || [];
+  if (!list.length) {
+    el.innerHTML = `<div class="empty">${escapeHtml(t('snip_empty'))}</div>`;
+    return;
+  }
+  el.innerHTML = list.map((s, i) => `
+    <div class="row">
+      <div class="row-info" style="display:flex; align-items:center; flex-wrap:wrap; gap:4px;">
+        <span class="kbd">${escapeHtml(s.trigger)}</span>
+        <span class="snippet-arrow">→</span>
+        <span class="snippet-exp">${escapeHtml(s.expansion)}</span>
+      </div>
+      <button class="btn btn-ghost" onclick="removeSnippet(${i})">${t('btn_remove')}</button>
+    </div>
+  `).join('');
+}
+
+function removeSnippet(idx) {
+  state.config.snippets.splice(idx, 1);
   saveNow();
 }
 
@@ -1025,12 +1526,28 @@ function escapeHtml(s) {
 }
 
 document.getElementById('btn-add-app').addEventListener('click', () => {
-  const name = document.getElementById('new-app-name').value.trim();
-  const mode = document.getElementById('new-app-mode').value;
-  if (!name) return;
-  state.config.app_rules.push({ process_name: name, mode });
-  document.getElementById('new-app-name').value = '';
+  addAppRuleByExe(appInput.value);
+});
+
+function addSnippetNow() {
+  const tr = document.getElementById('new-snip-trigger').value.trim();
+  const ex = document.getElementById('new-snip-expansion').value.trim();
+  if (!tr || !ex) return;
+  const list = state.config.snippets || (state.config.snippets = []);
+  const idx = list.findIndex(s => s.trigger.toLowerCase() === tr.toLowerCase());
+  if (idx >= 0) {
+    list[idx].expansion = ex;
+  } else {
+    list.unshift({ trigger: tr, expansion: ex });
+  }
+  document.getElementById('new-snip-trigger').value = '';
+  document.getElementById('new-snip-expansion').value = '';
+  document.getElementById('new-snip-trigger').focus();
   saveNow();
+}
+document.getElementById('btn-add-snip').addEventListener('click', addSnippetNow);
+document.getElementById('new-snip-expansion').addEventListener('keydown', e => {
+  if (e.key === 'Enter') addSnippetNow();
 });
 
 document.getElementById('btn-add-ignore').addEventListener('click', () => {
@@ -1040,10 +1557,34 @@ document.getElementById('btn-add-ignore').addEventListener('click', () => {
   document.getElementById('new-ignore-word').value = '';
   saveNow();
 });
+document.getElementById('new-ignore-word').addEventListener('keydown', e => {
+  if (e.key === 'Enter') document.getElementById('btn-add-ignore').click();
+});
 
-document.getElementById('btn-reset').addEventListener('click', () => {
-  window.ipc.postMessage('RESET');
-  window.ipc.postMessage('INIT');
+// Per-tab reset (footer button)
+document.getElementById('btn-reset-tab').addEventListener('click', () => {
+  window.ipc.postMessage('RESET_TAB:' + activeTab);
+  flashStatus(t('status_tab_reset'));
+});
+
+// Global reset (bottom of General tab with safe 2-click inline confirmation)
+const btnResetAll = document.getElementById('btn-reset-all');
+btnResetAll.addEventListener('click', () => {
+  if (!btnResetAll.classList.contains('confirming')) {
+    btnResetAll.classList.add('confirming');
+    btnResetAll.textContent = t('btn_reset_all_confirm');
+    clearTimeout(resetAllConfirmTimer);
+    resetAllConfirmTimer = setTimeout(() => {
+      btnResetAll.classList.remove('confirming');
+      btnResetAll.textContent = t('btn_reset_all');
+    }, 3500);
+    return;
+  }
+  clearTimeout(resetAllConfirmTimer);
+  btnResetAll.classList.remove('confirming');
+  btnResetAll.textContent = t('btn_reset_all');
+  window.ipc.postMessage('RESET_ALL');
+  flashStatus(t('status_all_reset'));
 });
 
 document.getElementById('btn-run-test').addEventListener('click', () => {
