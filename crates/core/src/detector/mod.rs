@@ -6,6 +6,7 @@ pub mod hyphen;
 pub mod ime;
 pub mod ngram;
 pub mod typo;
+pub mod yo;
 
 use crate::buffer::KeyStroke;
 use crate::keymap::{LayoutId, LayoutMap, LayoutTable, ScriptFamily};

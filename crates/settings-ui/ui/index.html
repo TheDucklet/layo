@@ -588,7 +588,7 @@
     <div class="brand">
       <div class="brand-mark">L</div>
       <span class="brand-name">Layo</span>
-      <span class="brand-ver">v0.4.0</span>
+      <span class="brand-ver">v0.5.0</span>
     </div>
     <button class="nav-btn active" data-page="general"><span data-i18n="nav_general">Основные</span></button>
     <button class="nav-btn" data-page="languages"><span data-i18n="nav_languages">Языки</span></button>
@@ -676,12 +676,15 @@
                 <div class="row-title" data-i18n="lbl_indicator">Визуальный индикатор</div>
                 <div class="row-desc" data-i18n="desc_indicator">Тонкая вспышка 1–2 px по краям экрана (зелёный — раскладка, красный — отмена, белый — правка)</div>
               </div>
-              <select id="indicator_style" class="autosave">
-                <option value="edge_glow" data-i18n="ind_edge">Подсветка краёв (1–2 px)</option>
-                <option value="bubble" data-i18n="ind_bubble">Плавающий баббл</option>
-                <option value="both" data-i18n="ind_both">Края + баббл</option>
-                <option value="none" data-i18n="ind_none">Выключено</option>
-              </select>
+              <div class="row-controls">
+                <button class="btn btn-sm" id="btn-test-ind" data-i18n="btn_test_sound">Проверить</button>
+                <select id="indicator_style" class="autosave">
+                  <option value="edge_glow" data-i18n="ind_edge">Подсветка краёв (1–2 px)</option>
+                  <option value="bubble" data-i18n="ind_bubble">Плавающий баббл</option>
+                  <option value="both" data-i18n="ind_both">Края + баббл</option>
+                  <option value="none" data-i18n="ind_none">Выключено</option>
+                </select>
+              </div>
             </div>
             <div class="row bubble-opt">
               <div class="row-info">
@@ -709,6 +712,13 @@
                 <button class="btn btn-sm" id="btn-test-sound" data-i18n="btn_test_sound">Проверить</button>
                 <label class="toggle"><input type="checkbox" id="sound_enabled" class="autosave" /><span class="toggle-track"></span></label>
               </div>
+            </div>
+            <div class="row">
+              <div class="row-info">
+                <div class="row-title" data-i18n="lbl_scroll_led">Индикатор на Scroll Lock (опц.)</div>
+                <div class="row-desc" data-i18n="desc_scroll_led">Зажигает светодиод Scroll Lock на клавиатуре, когда активна русская раскладка (0 байт RAM)</div>
+              </div>
+              <label class="toggle"><input type="checkbox" id="scroll_lock_led" class="autosave" /><span class="toggle-track"></span></label>
             </div>
           </div>
 
@@ -741,6 +751,13 @@
               </div>
               <label class="toggle"><input type="checkbox" id="auto_hyphen" class="autosave" /><span class="toggle-track"></span></label>
             </div>
+            <div class="row">
+              <div class="row-info">
+                <div class="row-title" data-i18n="lbl_autoyo">Умная авто-«ё» (опц.)</div>
+                <div class="row-desc" data-i18n="desc_autoyo">Восстанавливает «ё» в однозначных словах (еще → ещё, идет → идёт, самолет → самолёт), не трогает «все/всё»</div>
+              </div>
+              <label class="toggle"><input type="checkbox" id="auto_yo" class="autosave" /><span class="toggle-track"></span></label>
+            </div>
           </div>
 
           <div class="group">
@@ -764,6 +781,19 @@
                 <div class="row-desc" data-i18n="desc_learn">Добавляет слово в исключения при нажатии Ctrl+Z</div>
               </div>
               <label class="toggle"><input type="checkbox" id="auto_learn_on_undo" class="autosave" /><span class="toggle-track"></span></label>
+            </div>
+          </div>
+
+          <div class="group">
+            <div class="row">
+              <div class="row-info">
+                <div class="row-title" data-i18n="lbl_backup">Резервная копия настроек</div>
+                <div class="row-desc" data-i18n="desc_backup">Сохранить или загрузить все настройки, сокращения, приложения и исключения одним файлом .toml</div>
+              </div>
+              <div class="row-controls">
+                <button class="btn" id="btn-export-backup" data-i18n="btn_export">Экспорт</button>
+                <button class="btn" id="btn-import-backup" data-i18n="btn_import">Импорт</button>
+              </div>
             </div>
           </div>
 
@@ -888,6 +918,15 @@
             <button class="btn btn-primary" id="btn-add-snip" data-i18n="btn_add">Добавить</button>
           </div>
 
+          <div class="running-chips" style="margin-top:-4px;">
+            <span style="font-size:11.5px; color:var(--text-muted); align-self:center; margin-right:2px;" data-i18n="lbl_snip_vars">Подстановки:</span>
+            <button class="app-chip" onclick="insertSnippetVar('{дата}')">{дата}</button>
+            <button class="app-chip" onclick="insertSnippetVar('{время}')">{время}</button>
+            <button class="app-chip" onclick="insertSnippetVar('{датавремя}')">{датавремя}</button>
+            <button class="app-chip" onclick="insertSnippetVar('{iso}')">{iso}</button>
+            <button class="app-chip" onclick="insertSnippetVar('{буфер}')">{буфер}</button>
+          </div>
+
           <div class="group" id="snippets-list"></div>
         </section>
 
@@ -988,6 +1027,11 @@ const I18N = {
     lbl_caps: "Исправлять случайный CapsLock", desc_caps: "Чинит пРИВЕТ → Привет при включённом CapsLock (не трогает iPHONE)",
     lbl_typo: "Исправление опечаток (опц.)", desc_typo: "Поправляет явные опечатки (поробовал → попробовал, начаьт → начать, првиет → привет)",
     lbl_hyphen: "Умный авто-дефис (опц.)", desc_hyphen: "Ставит обязательный дефис (что то / чтото → что-то, где то → где-то)",
+    lbl_autoyo: "Умная авто-«ё» (опц.)", desc_autoyo: "Восстанавливает «ё» в однозначных словах (еще → ещё, идет → идёт, самолет → самолёт), не трогает «все/всё»",
+    lbl_scroll_led: "Индикатор на Scroll Lock (опц.)", desc_scroll_led: "Зажигает светодиод Scroll Lock на клавиатуре, когда активна русская раскладка (0 байт RAM)",
+    lbl_backup: "Резервная копия настроек", desc_backup: "Сохранить или загрузить все настройки, сокращения, приложения и исключения одним файлом .toml",
+    btn_export: "Экспорт", btn_import: "Импорт", lbl_snip_vars: "Подстановки:",
+    status_exported: "Бэкап сохранён: ", status_imported: "Настройки загружены: ", status_backup_err: "Ошибка чтения/записи файла",
     lbl_pw: "Пауза в полях паролей", desc_pw: "Обходит защищённые поля и мгновенно очищает буфер",
     lbl_games: "Пауза в играх", desc_games: "Полный экран, безрамочный режим, захват курсора и игры Steam/Epic/Riot",
     lbl_learn: "Запоминать при отмене", desc_learn: "Добавляет слово в исключения при нажатии Ctrl+Z",
@@ -1040,6 +1084,11 @@ const I18N = {
     lbl_caps: "Fix Accidental CapsLock", desc_caps: "Fixes пРИВЕТ → Привет when CapsLock is ON (never touches iPHONE)",
     lbl_typo: "Fix Obvious Typos (Opt-in)", desc_typo: "Correct clear 1-edit slips (првиет → привет, поробовал → попробовал)",
     lbl_hyphen: "Smart Auto-Hyphen (Opt-in)", desc_hyphen: "Fix mandatory hyphens (что то / чтото → что-то, где то → где-то)",
+    lbl_autoyo: "Smart Russian Auto-ё (Opt-in)", desc_autoyo: "Restores 'ё' in unambiguous Russian words (еще → ещё, самолет → самолёт), never touches 'все/всё'",
+    lbl_scroll_led: "Scroll Lock Keyboard LED (Opt-in)", desc_scroll_led: "Lights up Scroll Lock LED when a non-Latin keyboard layout is active (0 bytes RAM)",
+    lbl_backup: "Settings Backup", desc_backup: "Export or import all settings, snippets, app rules, and exceptions as a single .toml file",
+    btn_export: "Export", btn_import: "Import", lbl_snip_vars: "Variables:",
+    status_exported: "Backup saved: ", status_imported: "Backup loaded: ", status_backup_err: "File read/write error",
     lbl_pw: "Pause in Password Fields", desc_pw: "Automatically bypass secure inputs and wipe buffer",
     lbl_games: "Pause in Games", desc_games: "Fullscreen, borderless, cursor-locked & Steam/Epic/Riot games",
     lbl_learn: "Learn Exceptions on Undo", desc_learn: "Add word to local ignore list whenever you press Ctrl+Z",
@@ -1210,6 +1259,8 @@ function hydrate(initial) {
   document.getElementById('caps_lock_fix').checked = c.caps_lock_fix !== false;
   document.getElementById('typo_fix').checked = !!c.typo_fix;
   document.getElementById('auto_hyphen').checked = !!c.auto_hyphen;
+  document.getElementById('auto_yo').checked = !!c.auto_yo;
+  document.getElementById('scroll_lock_led').checked = !!c.scroll_lock_led;
   document.getElementById('double_shift_switch').checked = !!c.double_shift_switch;
   document.getElementById('pause_in_passwords').checked = !!c.pause_in_passwords;
   document.getElementById('pause_in_games').checked = !!c.pause_in_games;
@@ -1249,6 +1300,8 @@ function saveNow() {
   state.config.caps_lock_fix = document.getElementById('caps_lock_fix').checked;
   state.config.typo_fix = document.getElementById('typo_fix').checked;
   state.config.auto_hyphen = document.getElementById('auto_hyphen').checked;
+  state.config.auto_yo = document.getElementById('auto_yo').checked;
+  state.config.scroll_lock_led = document.getElementById('scroll_lock_led').checked;
   state.config.double_shift_switch = document.getElementById('double_shift_switch').checked;
   state.config.pause_in_passwords = document.getElementById('pause_in_passwords').checked;
   state.config.pause_in_games = document.getElementById('pause_in_games').checked;
@@ -1283,6 +1336,30 @@ document.getElementById('sensitivity').addEventListener('input', e => {
 document.getElementById('btn-test-sound').addEventListener('click', () => {
   window.ipc.postMessage('TEST_SOUND');
 });
+document.getElementById('btn-test-ind').addEventListener('click', () => {
+  window.ipc.postMessage('TEST_INDICATOR');
+});
+document.getElementById('btn-export-backup').addEventListener('click', () => {
+  window.ipc.postMessage('EXPORT_BACKUP');
+});
+document.getElementById('btn-import-backup').addEventListener('click', () => {
+  window.ipc.postMessage('IMPORT_BACKUP');
+});
+
+function insertSnippetVar(token) {
+  const inp = document.getElementById('new-snip-expansion');
+  const start = inp.selectionStart ?? inp.value.length;
+  const end = inp.selectionEnd ?? inp.value.length;
+  inp.value = inp.value.slice(0, start) + token + inp.value.slice(end);
+  inp.focus();
+  inp.selectionStart = inp.selectionEnd = start + token.length;
+}
+
+window.__onBackupResult = function(status, filename) {
+  if (status === 'exported') flashStatus(t('status_exported') + filename);
+  else if (status === 'imported') flashStatus(t('status_imported') + filename);
+  else flashStatus(t('status_backup_err'));
+};
 
 // Interactive shortcut recorder (layout-independent via e.code)
 document.querySelectorAll('.hotkey-rec').forEach(input => {

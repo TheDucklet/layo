@@ -130,6 +130,10 @@ pub struct Config {
     pub typo_fix: bool,
     /// Opt-in: join mandatory closed-class hyphen particles (`где то -> где-то`). OFF by default.
     pub auto_hyphen: bool,
+    /// Opt-in: restore unambiguous Russian `ё` (`еще` -> `ещё`, `самолет` -> `самолёт`). OFF by default.
+    pub auto_yo: bool,
+    /// Opt-in: mirror active non-Latin layout onto keyboard Scroll Lock LED (0 extra RAM). OFF by default.
+    pub scroll_lock_led: bool,
     /// Opt-in: double-tap Shift within 320 ms to convert last word / selection (Mahou/Caramba style).
     pub double_shift_switch: bool,
     pub hotkey_convert: String,
@@ -164,6 +168,8 @@ impl Default for Config {
             caps_lock_fix: true,
             typo_fix: false,
             auto_hyphen: false,
+            auto_yo: false,
+            scroll_lock_led: false,
             double_shift_switch: false,
             hotkey_convert: "Ctrl+Shift+Space".to_string(),
             hotkey_convert_line: "Shift+Pause".to_string(),
@@ -243,6 +249,8 @@ impl Config {
                 self.caps_lock_fix = def.caps_lock_fix;
                 self.typo_fix = def.typo_fix;
                 self.auto_hyphen = def.auto_hyphen;
+                self.auto_yo = def.auto_yo;
+                self.scroll_lock_led = def.scroll_lock_led;
                 self.start_with_os = def.start_with_os;
             }
             "languages" => {
@@ -377,6 +385,8 @@ impl Config {
                 "caps_lock_fix" => cfg.caps_lock_fix = val == "true",
                 "typo_fix" => cfg.typo_fix = val == "true",
                 "auto_hyphen" => cfg.auto_hyphen = val == "true",
+                "auto_yo" => cfg.auto_yo = val == "true",
+                "scroll_lock_led" => cfg.scroll_lock_led = val == "true",
                 "double_shift_switch" => cfg.double_shift_switch = val == "true",
                 "hotkey_convert" => cfg.hotkey_convert = val,
                 "hotkey_convert_line" => cfg.hotkey_convert_line = val,
@@ -433,7 +443,9 @@ impl Config {
         s.push_str(&format!("undo_window_ms = {}\n", self.undo_window_ms));
         s.push_str(&format!("caps_lock_fix = {}\n", self.caps_lock_fix));
         s.push_str(&format!("typo_fix = {}\n", self.typo_fix));
-        s.push_str(&format!("auto_hyphen = {}\n\n", self.auto_hyphen));
+        s.push_str(&format!("auto_hyphen = {}\n", self.auto_hyphen));
+        s.push_str(&format!("auto_yo = {}\n", self.auto_yo));
+        s.push_str(&format!("scroll_lock_led = {}\n\n", self.scroll_lock_led));
 
         s.push_str("[hotkeys]\n");
         s.push_str(&format!("double_shift_switch = {}\n", self.double_shift_switch));
@@ -478,6 +490,50 @@ impl Config {
             }
         }
         s
+    }
+
+    /// Export full single-file backup (config + snippets + app rules + ignore list).
+    pub fn export_backup_toml(&self, ignore_words: &[String]) -> String {
+        let mut out = self.to_toml();
+        out.push_str("\n[ignore_words]\n");
+        for w in ignore_words {
+            let clean = w.trim();
+            if !clean.is_empty() {
+                out.push_str(&format!("\"{}\" = true\n", escape_toml(clean)));
+            }
+        }
+        out
+    }
+
+    /// Import full single-file backup (`Config` + optional `[ignore_words]` list).
+    pub fn import_backup_toml(input: &str) -> (Self, Option<Vec<String>>) {
+        let cfg = Self::parse_toml(input);
+        let mut in_ignore = false;
+        let mut saw_ignore = false;
+        let mut words = Vec::new();
+        for raw_line in input.lines() {
+            let line = raw_line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if line.starts_with('[') && line.ends_with(']') {
+                let sec = line[1..line.len() - 1].trim();
+                in_ignore = sec == "ignore_words";
+                if in_ignore {
+                    saw_ignore = true;
+                }
+                continue;
+            }
+            if in_ignore {
+                if let Some((k, _)) = split_kv(line) {
+                    let w = unquote_toml(k.trim());
+                    if !w.trim().is_empty() {
+                        words.push(w.trim().to_lowercase());
+                    }
+                }
+            }
+        }
+        (cfg, if saw_ignore { Some(words) } else { None })
     }
 }
 

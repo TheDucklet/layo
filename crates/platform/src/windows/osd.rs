@@ -58,6 +58,32 @@ pub struct OsdController {
     hwnd: Arc<std::sync::atomic::AtomicUsize>,
 }
 
+/// Trigger a live visual indicator preview from the Settings UI process (even if daemon isn't running).
+pub fn preview_indicator(
+    indicator_style: IndicatorStyle,
+    osd_style: OsdStyle,
+    theme: &str,
+    duration_ms: u32,
+) {
+    use std::sync::OnceLock;
+    static PREVIEW_OSD: OnceLock<OsdController> = OnceLock::new();
+    let ctrl = PREVIEW_OSD.get_or_init(|| {
+        let c = OsdController::spawn();
+        // Brief wait once so the hidden overlay HWND registers before first preview post
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        c
+    });
+    ctrl.show(
+        "EN",
+        "RU",
+        FeedbackKind::LayoutSwitch,
+        indicator_style,
+        osd_style,
+        theme,
+        duration_ms,
+    );
+}
+
 impl OsdController {
     pub fn spawn() -> Self {
         let pending = Arc::new(Mutex::new(None));

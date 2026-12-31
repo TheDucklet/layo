@@ -1065,3 +1065,113 @@ fn test_v040_urls_autocap_snippets_line_convert_and_section_reset() {
     assert_eq!(c3.snippets.len(), 1, "General tab reset wiped snippets!");
     assert_eq!(c3.hotkey_pause, "Ctrl+Alt+X", "General tab reset wiped hotkeys!");
 }
+
+#[test]
+fn test_v050_auto_yo_dynamic_placeholders_click_url_snippet_and_backup() {
+    use layo_core::config::Snippet;
+    use layo_core::engine::FeedbackKind;
+
+    let mut cfg = Config::default();
+    cfg.auto_yo = true;
+    cfg.scroll_lock_led = true;
+    cfg.snippets.push(Snippet {
+        trigger: "отчет".into(),
+        expansion: "Отчёт от {дата} ({iso}) в {время}".into(),
+    });
+    cfg.snippets.push(Snippet {
+        trigger: "мирэа".into(),
+        expansion: "ФГБОУ ВО «РТУ МИРЭА»".into(),
+    });
+
+    let reg = registry_for_languages(&["en", "ru"]);
+    let table = LayoutTable::new(vec![build_en_layout(), build_ru_layout()]);
+    let mut engine = Engine::new(cfg.clone(), table, reg);
+    // UTC+3 (Moscow)
+    engine.set_tz_offset_secs(3 * 3600);
+
+    // 1. Snippets MUST work immediately after clicking into an input box (`MouseClicked`)!
+    engine.process_event(InputEvent::MouseClicked);
+    match type_word(&mut engine, "мирэа", 2) {
+        EngineAction::AutoReplace { replacement, feedback, .. } => {
+            assert_eq!(replacement, "ФГБОУ ВО «РТУ МИРЭА»");
+            assert_eq!(feedback, FeedbackKind::Fix);
+        }
+        other => panic!("expected snippet after MouseClicked, got {:?}", other),
+    }
+
+    // 2. Dynamic `{дата}` / `{iso}` / `{время}` placeholder expansion!
+    engine.process_event(InputEvent::MouseClicked);
+    let ru_map = engine.layouts.by_id(2).unwrap().clone();
+    let ts_ms: u64 = 1_798_715_100_000; // 2026-12-31 11:05:00 UTC -> 14:05 UTC+3
+    for opt_k in ru_map.text_to_keys("отчет") {
+        engine.process_event(InputEvent::KeyDown {
+            key: opt_k.unwrap(),
+            current_layout: 2,
+            process_name: "Telegram.exe".into(),
+            is_password: false,
+            is_fullscreen_game: false,
+            timestamp_ms: ts_ms,
+        });
+    }
+    match engine.process_event(InputEvent::Delimiter {
+        ch: ' ',
+        current_layout: 2,
+        process_name: "Telegram.exe".into(),
+        is_password: false,
+        is_fullscreen_game: false,
+        timestamp_ms: ts_ms,
+    }) {
+        EngineAction::AutoReplace { replacement, .. } => {
+            assert_eq!(replacement, "Отчёт от 31.12.2026 (2026-12-31) в 14:05");
+        }
+        other => panic!("expected dynamic date/time snippet, got {:?}", other),
+    }
+
+    // 3. Short wrong-layout URL (`е.ьу` -> `t.me`) MUST work right after clicking the browser address bar!
+    engine.process_event(InputEvent::MouseClicked);
+    match type_word(&mut engine, "е.ьу", 2) {
+        EngineAction::AutoReplace { replacement, to_badge, .. } => {
+            assert_eq!(replacement, "t.me");
+            assert_eq!(to_badge, "EN");
+        }
+        other => panic!("expected `е.ьу` -> `t.me` right after MouseClicked, got {:?}", other),
+    }
+
+    // 4. Smart Russian Auto-`ё`: unambiguous words restored with exact casing, homographs 100% untouched!
+    for (typed, expected) in [
+        ("еще", "ещё"),
+        ("Еще", "Ещё"),
+        ("ЕЩЕ", "ЕЩЁ"),
+        ("идет", "идёт"),
+        ("самолет", "самолёт"),
+        ("серьезно", "серьёзно"),
+        ("пришел", "пришёл"),
+    ] {
+        engine.process_event(InputEvent::ResetContext);
+        match type_word(&mut engine, typed, 2) {
+            EngineAction::AutoReplace { replacement, feedback, .. } => {
+                assert_eq!(replacement, expected, "auto-yo `{}`", typed);
+                assert_eq!(feedback, FeedbackKind::Fix);
+            }
+            other => panic!("expected auto-yo `{}` -> `{}`, got {:?}", typed, expected, other),
+        }
+    }
+    for homograph in ["все", "небо", "ведро", "съем", "поешь", "мел", "села", "осел", "узнаем"] {
+        engine.process_event(InputEvent::ResetContext);
+        assert_eq!(
+            type_word(&mut engine, homograph, 2),
+            EngineAction::None,
+            "Homograph `{}` was falsely altered by auto-yo!",
+            homograph
+        );
+    }
+
+    // 5. Full single-file backup export/import round-trip (Config + Snippets + Ignore list)
+    let ignores = vec!["kek".to_string(), "git".to_string()];
+    let backup = cfg.export_backup_toml(&ignores);
+    let (restored_cfg, restored_ign) = Config::import_backup_toml(&backup);
+    assert!(restored_cfg.auto_yo);
+    assert!(restored_cfg.scroll_lock_led);
+    assert_eq!(restored_cfg.snippets.len(), 2);
+    assert_eq!(restored_ign, Some(ignores));
+}

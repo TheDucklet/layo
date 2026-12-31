@@ -14,9 +14,10 @@
 
 use crate::buffer::{KeyBuffer, KeyStroke};
 use crate::config::{Config, IndicatorStyle};
-use crate::detector::{detect_wrong_layout, filter, hyphen, typo, DetectionResult, ModelRegistry};
+use crate::detector::{detect_wrong_layout, filter, hyphen, typo, yo, DetectionResult, ModelRegistry};
 use crate::keymap::{LayoutId, LayoutTable, ScriptFamily};
 use crate::rules::{RuleStore, SwitchMode, UndoRecord};
+use crate::snippets::expand_datetime_placeholders;
 
 /// Semantic feedback category for 1–2px screen-edge glow color & synthesized sound chime.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,6 +136,8 @@ pub struct Engine<'a> {
     pub rules: RuleStore,
     /// Number of words saved in the current session (in RAM only, 0 disk writes).
     pub fixed_count: u32,
+    /// Local timezone offset from UTC in seconds (for `{date}` / `{time}` snippet placeholders).
+    pub local_tz_offset_secs: i32,
     buffer: KeyBuffer,
     pending_prev_word: Option<PrevWord>,
     /// Recent space-separated words on the current line (max 8) for Convert-Last-Line (`Shift+Pause`).
@@ -165,6 +168,7 @@ impl<'a> Engine<'a> {
             models,
             rules,
             fixed_count: 0,
+            local_tz_offset_secs: 0,
             buffer: KeyBuffer::new(),
             pending_prev_word: None,
             line_words: Vec::with_capacity(8),
@@ -178,6 +182,10 @@ impl<'a> Engine<'a> {
             last_word_layout: None,
             last_undo: None,
         }
+    }
+
+    pub fn set_tz_offset_secs(&mut self, offset_secs: i32) {
+        self.local_tz_offset_secs = offset_secs;
     }
 
     pub fn reload_config(&mut self, config: Config) {
@@ -546,17 +554,28 @@ impl<'a> Engine<'a> {
         let from_badge = cur_map.badge.clone();
         let prev_word = self.pending_prev_word.take();
 
-        // 0. User-defined Snippets / Abbreviations (e.g. `мирэа` -> `ФГБОУ ВО «РТУ МИРЭА»`)
-        if !self.config.snippets.is_empty() && !may_be_mid_word {
+        // 0. User-defined Snippets / Abbreviations (e.g. `мирэа` -> `ФГБОУ ВО «РТУ МИРЭА»`,
+        //    plus dynamic `{date}`/`{дата}`, `{iso}`, `{time}`/`{время}`, `{datetime}`, `{clip}`/`{буфер}`)
+        //    Works even on the very first word after clicking into an empty input box (only guards 1-char triggers on click).
+        if !self.config.snippets.is_empty() {
             let orig_low = orig_text.to_lowercase();
             if let Some(sn) = self
                 .config
                 .snippets
                 .iter()
-                .find(|s| !s.trigger.trim().is_empty() && s.trigger.trim().to_lowercase() == orig_low)
+                .find(|s| {
+                    let tr = s.trigger.trim();
+                    !tr.is_empty()
+                        && (!may_be_mid_word || tr.chars().count() >= 2)
+                        && tr.to_lowercase() == orig_low
+                })
                 .cloned()
             {
-                let expanded = sn.expansion;
+                let expanded = expand_datetime_placeholders(
+                    &sn.expansion,
+                    timestamp_ms,
+                    self.local_tz_offset_secs,
+                );
                 self.update_sentence_cap_after_token(&expanded, ch);
                 self.fixed_count = self.fixed_count.saturating_add(1);
                 self.last_undo = Some(UndoRecord {
@@ -602,7 +621,10 @@ impl<'a> Engine<'a> {
         // Mid-word click suffix guard: if user just clicked somewhere with the mouse,
         // NEVER switch short tails (<= 4 chars like `ин`, `ая`, `ов`, `ть`, `мма`, `ing`, `ed`)
         // or fragments whose inner/ending trigrams are valid in the current language (`ость`, `tion`)!
-        let skip_layout_switch_for_suffix = if may_be_mid_word {
+        // Exception: NEVER block wrong-layout URLs/domains typed right after clicking the address bar (e.g. `е.ьу` -> `t.me`).
+        let looks_like_url_after_click =
+            orig_text.contains('.') || orig_text.contains(':') || orig_text.contains('/');
+        let skip_layout_switch_for_suffix = if may_be_mid_word && !looks_like_url_after_click {
             let char_len = orig_text.chars().count();
             if char_len <= 4 {
                 true
@@ -946,6 +968,51 @@ impl<'a> Engine<'a> {
                             show_osd: self.visual_enabled(),
                         };
                     }
+                }
+            }
+        }
+
+        // 4.5. Opt-in Unambiguous Russian Auto-`ё` (`еще` -> `ещё`, `идет` -> `идёт`, `самолет` -> `самолёт`)
+        if self.config.auto_yo && mode == SwitchMode::AutoFix {
+            if let Some(mut with_yo) = yo::restore_yo(&cur_map.lang_code, &orig_text) {
+                if need_sentence_cap && self.config.auto_capitalize {
+                    with_yo = capitalize_first_letter(&with_yo);
+                }
+                if with_yo != orig_text {
+                    self.update_sentence_cap_after_token(&with_yo, ch);
+                    self.fixed_count = self.fixed_count.saturating_add(1);
+                    self.last_undo = Some(UndoRecord {
+                        original_keys: keys.clone(),
+                        original_text: orig_text.clone(),
+                        replaced_text: with_yo.clone(),
+                        delimiter: Some(ch),
+                        from_layout: current_layout,
+                        from_badge: from_badge.clone(),
+                        to_layout: current_layout,
+                        to_badge: from_badge.clone(),
+                        skip_learn_ignore: false,
+                        timestamp_ms,
+                    });
+                    if ch == ' ' {
+                        let pw = PrevWord {
+                            keys,
+                            text_in_cur: with_yo.clone(),
+                            bs_len: with_yo.encode_utf16().count(),
+                            layout_id: current_layout,
+                        };
+                        self.push_line_word(pw.clone());
+                        self.pending_prev_word = Some(pw);
+                    }
+                    return EngineAction::AutoReplace {
+                        target_layout: current_layout,
+                        backspace_count: bs_count,
+                        replacement: with_yo,
+                        delimiter: Some(ch),
+                        from_badge: from_badge.clone(),
+                        to_badge: from_badge,
+                        feedback: FeedbackKind::Fix,
+                        show_osd: self.visual_enabled(),
+                    };
                 }
             }
         }

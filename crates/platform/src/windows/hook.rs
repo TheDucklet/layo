@@ -8,11 +8,11 @@
 //! - Mid-word edit protection, hardware CapsLock fix, `Ctrl+Z` Undo, dynamic OS layout hot-reload
 
 use crate::windows::context::{
-    active_process_info, is_gaming_context, is_password_field, trim_memory,
+    active_process_info, is_gaming_context, is_password_field, local_tz_offset_secs, trim_memory,
 };
 use crate::windows::inject::{
-    convert_selected_case, convert_selected_text, replay_ascii_to_ime, replace_text, switch_layout,
-    toggle_capslock, LAYO_MAGIC,
+    convert_selected_case, convert_selected_text, read_clipboard_text_safe, replay_ascii_to_ime,
+    replace_text, switch_layout, sync_scroll_lock_led, toggle_capslock, LAYO_MAGIC,
 };
 use crate::windows::ipc::{create_reload_event, poll_reload_event, SingleInstanceGuard};
 use crate::windows::layout::{foreground_layout, query_installed_layouts};
@@ -25,9 +25,10 @@ use crate::windows::tray::{
 use layo_core::buffer::KeyStroke;
 use layo_core::config::{Config, IndicatorStyle, OsdStyle};
 use layo_core::engine::{Engine, EngineAction, FeedbackKind, InputEvent};
-use layo_core::keymap::LayoutTable;
+use layo_core::keymap::{LayoutTable, ScriptFamily};
 use layo_core::packs::registry_for_languages;
 use layo_core::rules::SwitchMode;
+use layo_core::snippets::{expand_clipboard_placeholder, needs_clipboard_placeholder};
 use std::cell::RefCell;
 use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
@@ -58,6 +59,7 @@ struct VisualCfg {
     theme: String,
     duration_ms: u32,
     sound_enabled: bool,
+    scroll_lock_led: bool,
 }
 
 enum WorkerJob {
@@ -94,6 +96,7 @@ enum WorkerJob {
     ConvertSelectionCase {
         visual: VisualCfg,
     },
+    SyncScrollLed(bool),
     UpdateLayouts(Arc<LayoutTable>),
 }
 
@@ -125,6 +128,7 @@ struct HookState {
     ctx_cache: CachedContext,
     last_unknown_hkl: u64,
     last_layout_refresh_ms: u64,
+    last_led_layout: u64,
     shift_solo_armed: bool,
     last_shift_tap_ms: u64,
 }
@@ -158,6 +162,7 @@ fn snapshot_visual(cfg: &Config, show_visual: bool) -> VisualCfg {
         theme: cfg.theme.clone(),
         duration_ms: cfg.osd_duration_ms,
         sound_enabled: cfg.sound_enabled,
+        scroll_lock_led: cfg.scroll_lock_led,
     }
 }
 
@@ -238,6 +243,7 @@ pub fn run_daemon(headless: bool) -> Result<(), String> {
 
     let mut worker_layouts = Arc::new(layouts.clone());
     let mut engine = Engine::new(config, layouts, models);
+    engine.set_tz_offset_secs(local_tz_offset_secs());
     if let Ok(ignore_txt) = std::fs::read_to_string(Config::ignore_path()) {
         engine.rules.load_ignore_text(&ignore_txt);
     }
@@ -254,6 +260,9 @@ pub fn run_daemon(headless: bool) -> Result<(), String> {
                     WorkerJob::UpdateLayouts(new_tbl) => {
                         worker_layouts = new_tbl;
                     }
+                    WorkerJob::SyncScrollLed(want_on) => {
+                        sync_scroll_lock_led(want_on);
+                    }
                     WorkerJob::Replace {
                         target_layout,
                         backspace_count,
@@ -268,11 +277,24 @@ pub fn run_daemon(headless: bool) -> Result<(), String> {
                     } => {
                         if let Some(tl) = target_layout {
                             switch_layout(tl);
+                            if visual.scroll_lock_led {
+                                let non_latin = worker_layouts
+                                    .by_id(tl)
+                                    .map(|m| m.script != ScriptFamily::Latin)
+                                    .unwrap_or(false);
+                                sync_scroll_lock_led(non_latin);
+                            }
                         }
                         if turn_off_caps {
                             toggle_capslock();
                         }
-                        replace_text(backspace_count, &text, delimiter);
+                        let final_text = if needs_clipboard_placeholder(&text) {
+                            let clip = read_clipboard_text_safe();
+                            expand_clipboard_placeholder(&text, clip.as_deref())
+                        } else {
+                            text
+                        };
+                        replace_text(backspace_count, &final_text, delimiter);
                         if visual.sound_enabled {
                             play_feedback(feedback);
                         }
@@ -463,6 +485,7 @@ pub fn run_daemon(headless: bool) -> Result<(), String> {
             ctx_cache: CachedContext::default(),
             last_unknown_hkl: 0,
             last_layout_refresh_ms: 0,
+            last_led_layout: 0,
             shift_solo_armed: false,
             last_shift_tap_ms: 0,
         });
@@ -851,6 +874,16 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
         let cur_layout = foreground_layout();
         if cur_layout == 0 {
             return;
+        }
+
+        // Keep optional Scroll Lock LED synced with current keyboard layout (0% idle CPU)
+        if st.engine.config.scroll_lock_led && cur_layout != st.last_led_layout {
+            st.last_led_layout = cur_layout;
+            if let Some(lmap) = st.engine.layouts.by_id(cur_layout) {
+                let _ = st
+                    .worker_tx
+                    .send(WorkerJob::SyncScrollLed(lmap.script != ScriptFamily::Latin));
+            }
         }
 
         // Dynamic OS layout hot-reload when user adds a new language in Windows Settings

@@ -4,14 +4,18 @@
 //! - Atomic Unicode replacement via `CGEventKeyboardSetUnicodeString` tagged with `LAYO_MAGIC`
 //! - Native password protection (`IsSecureEventInputEnabled`), `Cmd+Z` Undo, LaunchAgent autostart
 
+use crate::wav::synth_wav;
 use layo_core::buffer::KeyStroke;
 use layo_core::config::Config;
-use layo_core::engine::{Engine, EngineAction, InputEvent};
+use layo_core::engine::{Engine, EngineAction, FeedbackKind, InputEvent};
 use layo_core::keymap::{script_for_lang, LayoutId, LayoutMap, LayoutTable};
 use layo_core::packs::registry_for_languages;
+use layo_core::snippets::{expand_clipboard_placeholder, needs_clipboard_placeholder};
 use std::ffi::c_void;
 use std::path::PathBuf;
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const LAYO_MAGIC: i64 = 0x4C41_594F;
@@ -72,7 +76,9 @@ extern "C" {
 
 #[link(name = "ApplicationServices", kind = "framework")]
 extern "C" {
+    static kAXTrustedCheckOptionPrompt: CFRef;
     fn AXIsProcessTrusted() -> u8;
+    fn AXIsProcessTrustedWithOptions(options: CFRef) -> u8;
     fn CGEventTapCreate(
         tap: u32,
         place: u32,
@@ -91,6 +97,12 @@ extern "C" {
     fn CGEventPost(tap: u32, event: CGEventRef);
 }
 
+#[link(name = "AudioToolbox", kind = "framework")]
+extern "C" {
+    fn AudioServicesCreateSystemSoundID(in_file_url: CFRef, out_sound_id: *mut u32) -> i32;
+    fn AudioServicesPlaySystemSound(in_sound_id: u32);
+}
+
 #[link(name = "CoreFoundation", kind = "framework")]
 extern "C" {
     static kCFRunLoopCommonModes: CFRef;
@@ -98,6 +110,12 @@ extern "C" {
 
     fn CFRelease(cf: CFRef);
     fn CFRetain(cf: CFRef) -> CFRef;
+    fn CFURLCreateFromFileSystemRepresentation(
+        allocator: CFRef,
+        buffer: *const u8,
+        buf_len: isize,
+        is_directory: u8,
+    ) -> CFRef;
     fn CFArrayGetCount(arr: CFRef) -> isize;
     fn CFArrayGetValueAtIndex(arr: CFRef, idx: isize) -> CFRef;
     fn CFDataGetBytePtr(data: CFRef) -> *const c_void;
@@ -130,6 +148,60 @@ fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+fn ensure_mac_sound_id(kind: FeedbackKind, name: &str) -> u32 {
+    let path = std::env::temp_dir().join(name);
+    let wav = synth_wav(kind);
+    if std::fs::write(&path, &wav).is_err() {
+        return 0;
+    }
+    let path_str = path.to_string_lossy();
+    let bytes = path_str.as_bytes();
+    unsafe {
+        let url = CFURLCreateFromFileSystemRepresentation(
+            core::ptr::null(),
+            bytes.as_ptr(),
+            bytes.len() as isize,
+            0,
+        );
+        if url.is_null() {
+            return 0;
+        }
+        let mut sid = 0u32;
+        let status = AudioServicesCreateSystemSoundID(url, &mut sid);
+        CFRelease(url);
+        if status == 0 { sid } else { 0 }
+    }
+}
+
+pub fn play_feedback(kind: FeedbackKind) {
+    static SID_SWITCH: OnceLock<u32> = OnceLock::new();
+    static SID_UNDO: OnceLock<u32> = OnceLock::new();
+    static SID_FIX: OnceLock<u32> = OnceLock::new();
+    let sid = match kind {
+        FeedbackKind::LayoutSwitch => *SID_SWITCH.get_or_init(|| ensure_mac_sound_id(kind, "layo_snd_switch.wav")),
+        FeedbackKind::Undo => *SID_UNDO.get_or_init(|| ensure_mac_sound_id(kind, "layo_snd_undo.wav")),
+        FeedbackKind::Fix => *SID_FIX.get_or_init(|| ensure_mac_sound_id(kind, "layo_snd_fix.wav")),
+    };
+    if sid != 0 {
+        unsafe {
+            AudioServicesPlaySystemSound(sid);
+        }
+    }
+}
+
+pub fn play_test_sound() {
+    play_feedback(FeedbackKind::LayoutSwitch);
+}
+
+fn read_mac_clipboard() -> Option<String> {
+    let out = Command::new("pbpaste").output().ok()?;
+    if out.status.success() {
+        Some(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        None
+    }
 }
 
 /// Map macOS ANSI virtual keycodes to normalized PS/2 Set-1 scancodes used by `layo-core`.
@@ -406,6 +478,9 @@ unsafe extern "C" fn event_tap_callback(
         {
             TISSelectInputSource(target_layout as usize as CFRef);
             send_mac_replacement(backspace_count, &restore_text, None);
+            if st.engine.config.sound_enabled {
+                play_feedback(FeedbackKind::Undo);
+            }
             return core::ptr::null_mut();
         }
     }
@@ -462,10 +537,20 @@ unsafe extern "C" fn event_tap_callback(
             backspace_count,
             replacement,
             delimiter,
+            feedback,
             ..
         } => {
             TISSelectInputSource(target_layout as usize as CFRef);
-            send_mac_replacement(backspace_count, &replacement, delimiter);
+            let final_text = if needs_clipboard_placeholder(&replacement) {
+                let clip = read_mac_clipboard();
+                expand_clipboard_placeholder(&replacement, clip.as_deref())
+            } else {
+                replacement
+            };
+            send_mac_replacement(backspace_count, &final_text, delimiter);
+            if st.engine.config.sound_enabled {
+                play_feedback(feedback);
+            }
             core::ptr::null_mut()
         }
         EngineAction::FixCapsLock {
@@ -475,10 +560,16 @@ unsafe extern "C" fn event_tap_callback(
             ..
         } => {
             send_mac_replacement(backspace_count, &replacement, delimiter);
+            if st.engine.config.sound_enabled {
+                play_feedback(FeedbackKind::Fix);
+            }
             core::ptr::null_mut()
         }
         EngineAction::SwitchOnly { target_layout, .. } => {
             TISSelectInputSource(target_layout as usize as CFRef);
+            if st.engine.config.sound_enabled {
+                play_feedback(FeedbackKind::LayoutSwitch);
+            }
             event
         }
         _ => event,
@@ -486,10 +577,31 @@ unsafe extern "C" fn event_tap_callback(
 }
 
 pub fn run_daemon(_headless: bool) -> Result<(), String> {
-    let trusted = unsafe { AXIsProcessTrusted() != 0 };
+    let trusted = unsafe {
+        if AXIsProcessTrusted() != 0 {
+            true
+        } else {
+            // Trigger native macOS system Accessibility permission prompt dialog!
+            let keys = [kAXTrustedCheckOptionPrompt];
+            let vals = [kCFBooleanTrue];
+            let opts = CFDictionaryCreate(
+                core::ptr::null(),
+                keys.as_ptr(),
+                vals.as_ptr(),
+                1,
+                core::ptr::null(),
+                core::ptr::null(),
+            );
+            let ok = AXIsProcessTrustedWithOptions(opts) != 0;
+            if !opts.is_null() {
+                CFRelease(opts);
+            }
+            ok
+        }
+    };
     if !trusted {
         return Err(
-            "macOS Accessibility permission required: enable Layo in System Settings -> Privacy & Security -> Accessibility."
+            "macOS Accessibility permission prompt opened: enable Layo in System Settings -> Privacy & Security -> Accessibility, then launch Layo again."
                 .into(),
         );
     }
@@ -504,11 +616,20 @@ pub fn run_daemon(_headless: bool) -> Result<(), String> {
         libc::signal(libc::SIGUSR1, handle_sigusr1 as usize);
     }
 
-    let cfg = Config::load_from_path(&Config::config_path());
+    let cfg_path = Config::config_path();
+    if !cfg_path.exists() {
+        let def = Config::default();
+        let _ = def.save_to_path(&cfg_path);
+        if def.start_with_os {
+            let _ = set_autostart(true);
+        }
+    }
+    let cfg = Config::load_from_path(&cfg_path);
     let layouts = query_installed_layouts();
     let codes: Vec<&str> = layouts.layouts.iter().map(|l| l.lang_code.as_str()).collect();
     let models = registry_for_languages(&codes);
     let mut engine = Engine::new(cfg, layouts, models);
+    engine.set_tz_offset_secs(crate::local_tz_offset_secs());
     if let Ok(ign) = std::fs::read_to_string(Config::ignore_path()) {
         engine.rules.load_ignore_text(&ign);
     }

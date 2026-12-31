@@ -121,12 +121,20 @@ fn main() {
                 running_apps,
                 sys_lang,
                 fixed_count,
-                |start_with_os| {
-                    let _ = layo_platform::set_autostart(start_with_os);
-                    layo_platform::signal_config_reload();
-                },
-                || {
-                    layo_platform::play_test_sound();
+                layo_settings_ui::SettingsCallbacks {
+                    tz_offset_secs: layo_platform::local_tz_offset_secs(),
+                    on_saved: Box::new(|start_with_os| {
+                        let _ = layo_platform::set_autostart(start_with_os);
+                        layo_platform::signal_config_reload();
+                    }),
+                    on_test_sound: Box::new(|| {
+                        layo_platform::play_test_sound();
+                    }),
+                    on_preview_indicator: Box::new(|ind, style, theme, dur| {
+                        layo_platform::preview_indicator(ind, style, &theme, dur);
+                    }),
+                    on_pick_save: Box::new(|| layo_platform::pick_save_backup_path()),
+                    on_pick_open: Box::new(|| layo_platform::pick_open_backup_path()),
                 },
             ) {
                 eprintln!("Settings UI error: {}", e);

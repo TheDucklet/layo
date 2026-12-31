@@ -171,6 +171,40 @@ pub fn system_ui_lang() -> &'static str {
     langid_to_iso639(lang_id)
 }
 
+/// Return the local timezone offset from UTC in seconds (e.g. `+10800` for Moscow UTC+3)
+/// with zero external crates, used for `{date}` / `{time}` snippet placeholders.
+pub fn local_tz_offset_secs() -> i32 {
+    #[repr(C)]
+    struct SystemTimeWin {
+        _fields: [u16; 8],
+    }
+    #[repr(C)]
+    struct TimeZoneInfo {
+        bias: i32,
+        standard_name: [u16; 32],
+        standard_date: SystemTimeWin,
+        standard_bias: i32,
+        daylight_name: [u16; 32],
+        daylight_date: SystemTimeWin,
+        daylight_bias: i32,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetTimeZoneInformation(lp_tzi: *mut TimeZoneInfo) -> u32;
+    }
+    unsafe {
+        let mut tzi: TimeZoneInfo = core::mem::zeroed();
+        let state = GetTimeZoneInformation(&mut tzi);
+        let active_bias_min = match state {
+            2 => tzi.bias + tzi.daylight_bias, // TIME_ZONE_ID_DAYLIGHT
+            1 => tzi.bias + tzi.standard_bias, // TIME_ZONE_ID_STANDARD
+            _ => tzi.bias,
+        };
+        // Windows bias satisfies: UTC = local + bias_minutes -> local_offset = -bias_minutes * 60
+        -active_bias_min * 60
+    }
+}
+
 /// Hint Windows to trim working-set pages so background daemon stays lean (< 2 MB RAM).
 pub fn trim_memory() {
     unsafe {

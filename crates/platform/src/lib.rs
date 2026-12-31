@@ -2,6 +2,8 @@
 
 use layo_core::keymap::{LayoutId, LayoutTable};
 
+pub mod wav;
+
 #[cfg(windows)]
 pub mod windows;
 
@@ -174,6 +176,149 @@ pub fn play_test_sound() {
     #[cfg(windows)]
     {
         windows::play_test_sound();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::play_test_sound();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux::play_test_sound();
+    }
+}
+
+/// Trigger a live visual indicator preview (1–2px screen-edge glow or Sonoma bubble) from Settings UI.
+pub fn preview_indicator(
+    indicator_style: layo_core::config::IndicatorStyle,
+    osd_style: layo_core::config::OsdStyle,
+    theme: &str,
+    duration_ms: u32,
+) {
+    #[cfg(windows)]
+    {
+        windows::preview_indicator(indicator_style, osd_style, theme, duration_ms);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (indicator_style, osd_style, theme, duration_ms);
+    }
+}
+
+/// Return local timezone offset from UTC in seconds (for `{date}` / `{time}` snippet placeholders).
+pub fn local_tz_offset_secs() -> i32 {
+    #[cfg(windows)]
+    {
+        windows::local_tz_offset_secs()
+    }
+    #[cfg(unix)]
+    {
+        unsafe {
+            let now = libc::time(core::ptr::null_mut());
+            let mut tm: libc::tm = core::mem::zeroed();
+            if !libc::localtime_r(&now, &mut tm).is_null() {
+                return tm.tm_gmtoff as i32;
+            }
+        }
+        0
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        0
+    }
+}
+
+/// Open a native OS "Save As..." dialog for exporting a Layo backup `.toml` file.
+pub fn pick_save_backup_path() -> Option<std::path::PathBuf> {
+    #[cfg(windows)]
+    {
+        windows::pick_save_backup_path()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let out = std::process::Command::new("osascript")
+            .args([
+                "-e",
+                "POSIX path of (choose file name with prompt \"Export Layo Settings\" default name \"layo-backup.toml\")",
+            ])
+            .output()
+            .ok()?;
+        if out.status.success() {
+            let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !p.is_empty() {
+                return Some(std::path::PathBuf::from(p));
+            }
+        }
+        None
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(out) = std::process::Command::new("zenity")
+            .args([
+                "--file-selection",
+                "--save",
+                "--confirm-overwrite",
+                "--filename=layo-backup.toml",
+            ])
+            .output()
+        {
+            if out.status.success() {
+                let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !p.is_empty() {
+                    return Some(std::path::PathBuf::from(p));
+                }
+            }
+        }
+        std::env::var("HOME")
+            .ok()
+            .map(|h| std::path::PathBuf::from(h).join("layo-backup.toml"))
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    {
+        None
+    }
+}
+
+/// Open a native OS "Open File..." dialog for importing a Layo backup `.toml` file.
+pub fn pick_open_backup_path() -> Option<std::path::PathBuf> {
+    #[cfg(windows)]
+    {
+        windows::pick_open_backup_path()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let out = std::process::Command::new("osascript")
+            .args([
+                "-e",
+                "POSIX path of (choose file with prompt \"Import Layo Settings\")",
+            ])
+            .output()
+            .ok()?;
+        if out.status.success() {
+            let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !p.is_empty() {
+                return Some(std::path::PathBuf::from(p));
+            }
+        }
+        None
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(out) = std::process::Command::new("zenity")
+            .args(["--file-selection", "--file-filter=*.toml"])
+            .output()
+        {
+            if out.status.success() {
+                let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !p.is_empty() {
+                    return Some(std::path::PathBuf::from(p));
+                }
+            }
+        }
+        None
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    {
+        None
     }
 }
 

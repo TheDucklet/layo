@@ -8,4 +8,5 @@ pub mod engine;
 pub mod keymap;
 pub mod packs;
 pub mod rules;
+pub mod snippets;
 pub mod wipe;

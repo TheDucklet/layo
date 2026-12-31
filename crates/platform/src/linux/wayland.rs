@@ -2,12 +2,13 @@
 //! Works across GNOME Wayland, KDE Plasma Wayland, Hyprland, Sway, and wlroots compositors
 //! without X11/XWayland limitations!
 
-use crate::linux::{build_standard_map, now_ms, RELOAD_FLAG};
+use crate::linux::{build_standard_map, now_ms, play_feedback, read_linux_clipboard, set_autostart, RELOAD_FLAG};
 use layo_core::buffer::KeyStroke;
 use layo_core::config::Config;
-use layo_core::engine::{Engine, EngineAction, InputEvent};
+use layo_core::engine::{Engine, EngineAction, FeedbackKind, InputEvent};
 use layo_core::keymap::{LayoutId, LayoutMap, LayoutTable};
 use layo_core::packs::registry_for_languages;
+use layo_core::snippets::{expand_clipboard_placeholder, needs_clipboard_placeholder};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::io::{AsRawFd, RawFd};
@@ -474,12 +475,21 @@ pub fn run_wayland_daemon() -> Result<(), String> {
 
     let mut vkbd = VirtualKeyboard::create()?;
 
-    let cfg = Config::load_from_path(&Config::config_path());
+    let cfg_path = Config::config_path();
+    if !cfg_path.exists() {
+        let def = Config::default();
+        let _ = def.save_to_path(&cfg_path);
+        if def.start_with_os {
+            let _ = set_autostart(true);
+        }
+    }
+    let cfg = Config::load_from_path(&cfg_path);
     let layouts = query_wayland_layouts();
     let layout_count = layouts.layouts.len();
     let codes: Vec<&str> = layouts.layouts.iter().map(|l| l.lang_code.as_str()).collect();
     let models = registry_for_languages(&codes);
     let mut engine = Engine::new(cfg, layouts, models);
+    engine.set_tz_offset_secs(crate::local_tz_offset_secs());
     if let Ok(ign) = std::fs::read_to_string(Config::ignore_path()) {
         engine.rules.load_ignore_text(&ign);
     }
@@ -608,6 +618,9 @@ pub fn run_wayland_daemon() -> Result<(), String> {
                             ignore_until_ms = now_ms() + 180;
                             switch_wayland_layout(&mut vkbd, &mut current_group, target_layout, layout_count);
                             vkbd.send_replacement(backspace_count, &tmap, &restore_text, None);
+                            if engine.config.sound_enabled {
+                                play_feedback(FeedbackKind::Undo);
+                            }
                         }
                         continue;
                     }
@@ -685,6 +698,7 @@ pub fn run_wayland_daemon() -> Result<(), String> {
                         backspace_count,
                         replacement,
                         delimiter,
+                        feedback,
                         ..
                     } => {
                         if let Some(tmap) = engine.layouts.by_id(target_layout).cloned() {
@@ -696,7 +710,16 @@ pub fn run_wayland_daemon() -> Result<(), String> {
                                 target_layout,
                                 layout_count,
                             );
-                            vkbd.send_replacement(backspace_count + extra, &tmap, &replacement, delimiter);
+                            let final_text = if needs_clipboard_placeholder(&replacement) {
+                                let clip = read_linux_clipboard();
+                                expand_clipboard_placeholder(&replacement, clip.as_deref())
+                            } else {
+                                replacement
+                            };
+                            vkbd.send_replacement(backspace_count + extra, &tmap, &final_text, delimiter);
+                            if engine.config.sound_enabled {
+                                play_feedback(feedback);
+                            }
                         }
                     }
                     EngineAction::FixCapsLock {
@@ -711,11 +734,17 @@ pub fn run_wayland_daemon() -> Result<(), String> {
                             vkbd.tap_key(KEY_CAPSLOCK);
                             caps_on = false;
                             vkbd.send_replacement(backspace_count + extra, &tmap, &replacement, delimiter);
+                            if engine.config.sound_enabled {
+                                play_feedback(FeedbackKind::Fix);
+                            }
                         }
                     }
                     EngineAction::SwitchOnly { target_layout, .. } => {
                         ignore_until_ms = now_ms() + 100;
                         switch_wayland_layout(&mut vkbd, &mut current_group, target_layout, layout_count);
+                        if engine.config.sound_enabled {
+                            play_feedback(FeedbackKind::LayoutSwitch);
+                        }
                     }
                     _ => {}
                 }

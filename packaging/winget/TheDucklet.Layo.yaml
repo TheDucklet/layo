@@ -1,0 +1,27 @@
+# Winget Portable Manifest template for Layo
+# Submit to microsoft/winget-pkgs under manifests/t/TheDucklet/Layo/0.5.0/
+PackageIdentifier: TheDucklet.Layo
+PackageVersion: 0.5.0
+PackageLocale: ru-RU
+Publisher: Nikita (TheDucklet)
+PublisherUrl: https://github.com/TheDucklet
+PackageName: Layo
+PackageUrl: https://github.com/TheDucklet/layo
+License: MIT
+LicenseUrl: https://github.com/TheDucklet/layo/blob/main/LICENSE
+ShortDescription: Ultra-lightweight (~2 MB RAM), 100% offline automatic keyboard layout switcher written in Rust
+Tags:
+  - keyboard
+  - layout
+  - switcher
+  - rust
+  - offline
+  - punto-switcher-alternative
+Installers:
+  - Architecture: x64
+    InstallerType: portable
+    InstallerUrl: https://github.com/TheDucklet/layo/releases/download/v0.5.0/layo-windows-x86_64.exe
+    Commands:
+      - layo
+ManifestType: singleton
+ManifestVersion: 1.6.0

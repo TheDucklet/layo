@@ -47,8 +47,9 @@ Forgot to switch your keyboard layout and typed `ghbdtn` instead of `приве�
 - **Smart Typing UX Without False Positives:**
   - **Wrong-Layout URL & Domain Fix:** Automatically converts `ццц.нфтвуч.кг` / `цццюнфтвучюкг` → `www.yandex.ru`, `пщщпду.сщь` → `google.com`, `пшерги.сщь` → `github.com`, `реезы://пшерги.сщь` → `https://github.com` on `Enter` or `Space` (valid Latin URLs stay untouched).
   - **Auto-Capitalize After Sentence Punctuation:** Capitalizes the next word after `. `, `! `, `? `, while cleanly skipping abbreviations (`e.g.`, `dr.`, `т.д.`), numbered lists (`1. `), and URLs.
-  - **Snippets / Abbreviations:** Dedicated Settings tab to expand short triggers into full phrases on Space or Enter (revertible via `Ctrl+Z` without disabling the snippet).
-  - **1–2 px Screen-Edge Flash + Pleasant 45 ms Chime:** Visible in peripheral vision without covering text; switchable to macOS Sonoma-style floating bubble, both, or silent mode in Settings.
+  - **Snippets / Abbreviations with Dynamic Placeholders:** Dedicated Settings tab expanding triggers on Space/Enter with live `{date}`/`{дата}`, `{time}`/`{время}`, `{datetime}`, `{iso}`, and `{clip}`/`{буфер}` variables (revertible via `Ctrl+Z` without blacklisting the snippet).
+  - **1–2 px Screen-Edge Flash + Pleasant 45 ms Chime (Win / macOS / Linux) + Opt-in Scroll Lock LED:** Visible in peripheral vision without covering text; built-in "Test" preview buttons for both visual indicator and sound, plus optional keyboard Scroll Lock LED indicator (0 bytes RAM).
+  - **Opt-in Smart Russian Auto-`ё` & One-File Backup Export/Import:** Restores `ё` on 280+ strictly unambiguous Russian words (never touching homographs like `все/всё`), plus native OS Save/Open backup `.toml` export/import for moving snippets & rules between machines.
   - **Convert Whole Last Line (`Shift+Pause`), Cycle Case (`Ctrl+Shift+U`), & Opt-in Double-Shift:** Inspired by Mahou, Punto Switcher, and Caramba Switcher — convert up to 8 recent words without highlighting, toggle `hello → HELLO → Hello`, or double-tap Shift.
   - **Zero-Blocker Safety Guards:** `Ctrl+Z` / `Cmd+Z` atomic Undo with auto-learning, retroactive 1-letter merge (`z ghbdtn` → `я привет`), mid-word suffix edit guard, hardware-verified CapsLock fix (immune to `iPHONE`), opt-in typo fix & mandatory auto-hyphen, 4-signal gaming & password field auto-pause, and a clean searchable App Picker excluding Windows system utilities.
 
@@ -74,6 +75,20 @@ Forgot to switch your keyboard layout and typed `ghbdtn` instead of `приве�
 ---
 
 ## Installation
+
+### One-Line Install (with SHA256 Verification)
+
+**Windows (PowerShell):**
+```powershell
+irm https://raw.githubusercontent.com/TheDucklet/layo/main/packaging/install.ps1 | iex
+```
+
+**macOS / Linux:**
+```bash
+curl -fsSL https://raw.githubusercontent.com/TheDucklet/layo/main/packaging/install.sh | sh
+```
+
+### Or Download Manually
 
 Grab the standalone binary from [**GitHub Releases**](https://github.com/TheDucklet/layo/releases/latest):
 

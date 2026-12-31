@@ -1,11 +1,13 @@
-//! `layo-settings-ui` — On-demand localized native Settings UI process for Layo v0.4.
+//! `layo-settings-ui` — On-demand localized native Settings UI process for Layo v0.5.
 //! Features:
 //! - Crisp embedded 32×32 window & taskbar icon (`tao::window::Icon`)
 //! - Native Windows 11 Dark Titlebar sync (`DWMWA_USE_IMMERSIVE_DARK_MODE`)
 //! - Russian primary default language + live switcher (RU / EN / Auto / UK / DE / ES / FR / ZH / AR)
 //! - Green ON / Grey OFF toggles, Autostart at top of General, per-tab Reset + Global Reset
-//! - Snippets / Abbreviations editor, searchable running-apps picker (zero Windows system junk)
-//! - Sound preview button (`TEST_SOUND`), live full-engine Phrase Test Lab
+//! - Snippets / Abbreviations with dynamic `{дата}` / `{время}` / `{iso}` / `{буфер}` placeholders
+//! - Searchable running-apps picker (zero Windows system utilities)
+//! - Live visual indicator preview + sound preview + native Export/Import backup `.toml`
+//! - Live full-engine Phrase Test Lab
 
 use layo_core::config::{Config, IndicatorStyle, OsdStyle, Snippet};
 use layo_core::engine::{Engine, EngineAction, FeedbackKind, InputEvent};
@@ -14,6 +16,7 @@ use layo_core::packs::{registry_all, ALL_PACKS};
 use layo_core::rules::{AppRule, RuleStore, SwitchMode};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
@@ -23,25 +26,28 @@ use wry::{WebContext, WebViewBuilder};
 const HTML_UI: &str = include_str!("../ui/index.html");
 const WINDOW_ICON_RGBA: &[u8] = include_bytes!("../../../assets/layo_32.rgba");
 
+pub struct SettingsCallbacks {
+    pub tz_offset_secs: i32,
+    pub on_saved: Box<dyn Fn(bool) + Send + Sync>,
+    pub on_test_sound: Box<dyn Fn() + Send + Sync>,
+    pub on_preview_indicator: Box<dyn Fn(IndicatorStyle, OsdStyle, String, u32) + Send + Sync>,
+    pub on_pick_save: Box<dyn Fn() -> Option<PathBuf> + Send + Sync>,
+    pub on_pick_open: Box<dyn Fn() -> Option<PathBuf> + Send + Sync>,
+}
+
 enum UserEvent {
     EvalScript(String),
     ApplyTheme(String),
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn run_settings_window<F, S>(
+pub fn run_settings_window(
     config: Config,
     layouts: LayoutTable,
     running_apps: Vec<(String, String)>,
     system_ui_lang: &str,
     fixed_count: u32,
-    on_saved: F,
-    on_test_sound: S,
-) -> Result<(), String>
-where
-    F: Fn(bool) + Send + 'static,
-    S: Fn() + Send + 'static,
-{
+    callbacks: SettingsCallbacks,
+) -> Result<(), String> {
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
 
@@ -50,7 +56,7 @@ where
     let window = WindowBuilder::new()
         .with_title("Layo")
         .with_window_icon(win_icon)
-        .with_inner_size(LogicalSize::new(790.0, 580.0))
+        .with_inner_size(LogicalSize::new(800.0, 590.0))
         .with_min_inner_size(LogicalSize::new(640.0, 460.0))
         .build(&event_loop)
         .map_err(|e| e.to_string())?;
@@ -62,6 +68,7 @@ where
     let layouts_for_ipc = layouts.clone();
     let apps_for_ipc = running_apps;
     let cfg_for_ipc = live_cfg.clone();
+    let cb = Arc::new(callbacks);
 
     let web_data_dir = webview_data_dir();
     let _ = std::fs::create_dir_all(&web_data_dir);
@@ -83,10 +90,107 @@ where
                 let script = format!("window.__hydrate({});", init_json);
                 let _ = proxy.send_event(UserEvent::EvalScript(script));
             } else if body == "TEST_SOUND" {
-                on_test_sound();
+                (cb.on_test_sound)();
+            } else if body == "TEST_INDICATOR" {
+                let cfg_snap = cfg_for_ipc.lock().map(|g| g.clone()).unwrap_or_default();
+                let preview_style = if cfg_snap.indicator_style == IndicatorStyle::None {
+                    IndicatorStyle::EdgeGlow
+                } else {
+                    cfg_snap.indicator_style
+                };
+                (cb.on_preview_indicator)(
+                    preview_style,
+                    cfg_snap.osd_style,
+                    cfg_snap.theme,
+                    cfg_snap.osd_duration_ms,
+                );
+            } else if body == "EXPORT_BACKUP" {
+                let cfg_snap = cfg_for_ipc.lock().map(|g| g.clone()).unwrap_or_default();
+                let cb_clone = cb.clone();
+                let proxy_clone = proxy.clone();
+                std::thread::spawn(move || {
+                    if let Some(path) = (cb_clone.on_pick_save)() {
+                        let mut rs = RuleStore::default();
+                        if let Ok(txt) = std::fs::read_to_string(Config::ignore_path()) {
+                            rs.load_ignore_text(&txt);
+                        }
+                        let mut ignores: Vec<String> = rs.ignore_words.into_iter().collect();
+                        ignores.sort_unstable();
+                        let content = cfg_snap.export_backup_toml(&ignores);
+                        let status = if std::fs::write(&path, content).is_ok() {
+                            "exported"
+                        } else {
+                            "error"
+                        };
+                        let name = path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        let script = format!(
+                            "window.__onBackupResult({}, {});",
+                            json_escape(status),
+                            json_escape(&name)
+                        );
+                        let _ = proxy_clone.send_event(UserEvent::EvalScript(script));
+                    }
+                });
+            } else if body == "IMPORT_BACKUP" {
+                let cb_clone = cb.clone();
+                let proxy_clone = proxy.clone();
+                let cfg_mutex = cfg_for_ipc.clone();
+                let layouts_c = layouts_for_ipc.clone();
+                let apps_c = apps_for_ipc.clone();
+                let sys_lang_c = sys_lang_owned.clone();
+                std::thread::spawn(move || {
+                    if let Some(path) = (cb_clone.on_pick_open)() {
+                        if let Ok(text) = std::fs::read_to_string(&path) {
+                            let (imported_cfg, imported_ignores) = Config::import_backup_toml(&text);
+                            let theme_str = imported_cfg.theme.clone();
+                            let autostart = imported_cfg.start_with_os;
+                            if let Ok(mut guard) = cfg_mutex.lock() {
+                                *guard = imported_cfg.clone();
+                            }
+                            let _ = imported_cfg.save_to_path(&Config::config_path());
+                            if let Some(words) = imported_ignores {
+                                let mut rs = RuleStore::default();
+                                for w in words {
+                                    rs.add_ignore(&w);
+                                }
+                                let ign_path = Config::ignore_path();
+                                if let Some(p) = ign_path.parent() {
+                                    let _ = std::fs::create_dir_all(p);
+                                }
+                                let _ = std::fs::write(&ign_path, rs.save_ignore_text());
+                            }
+                            let _ = proxy_clone.send_event(UserEvent::ApplyTheme(theme_str));
+                            (cb_clone.on_saved)(autostart);
+                            let init_json = build_init_json(
+                                &imported_cfg,
+                                &layouts_c,
+                                &apps_c,
+                                &sys_lang_c,
+                                fixed_count,
+                            );
+                            let name = path
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_default();
+                            let script = format!(
+                                "window.__hydrate({}); window.__onBackupResult(\"imported\", {});",
+                                init_json,
+                                json_escape(&name)
+                            );
+                            let _ = proxy_clone.send_event(UserEvent::EvalScript(script));
+                        } else {
+                            let _ = proxy_clone.send_event(UserEvent::EvalScript(
+                                "window.__onBackupResult(\"error\", \"\");".into(),
+                            ));
+                        }
+                    }
+                });
             } else if let Some(phrase) = body.strip_prefix("TEST:") {
                 let cfg_snap = cfg_for_ipc.lock().map(|g| g.clone()).unwrap_or_default();
-                let result = run_test_phrase(phrase, &layouts_for_ipc, cfg_snap);
+                let result = run_test_phrase(phrase, &layouts_for_ipc, cfg_snap, cb.tz_offset_secs);
                 let script = format!("window.__onTestResult({});", json_escape(&result));
                 let _ = proxy.send_event(UserEvent::EvalScript(script));
             } else if let Some(payload) = body.strip_prefix("SAVE:") {
@@ -108,7 +212,7 @@ where
                     }
                     let _ = std::fs::write(&ign_path, rs.save_ignore_text());
                     let _ = proxy.send_event(UserEvent::ApplyTheme(theme_str));
-                    on_saved(autostart);
+                    (cb.on_saved)(autostart);
                 }
             } else if let Some(tab) = body.strip_prefix("RESET_TAB:") {
                 let mut cfg_snap = cfg_for_ipc.lock().map(|g| g.clone()).unwrap_or_default();
@@ -129,7 +233,7 @@ where
                     *guard = cfg_snap.clone();
                 }
                 let _ = proxy.send_event(UserEvent::ApplyTheme(theme_str));
-                on_saved(autostart);
+                (cb.on_saved)(autostart);
                 let init_json = build_init_json(
                     &cfg_snap,
                     &layouts_for_ipc,
@@ -154,7 +258,7 @@ where
                 }
                 let _ = std::fs::write(&ign_path, rs.save_ignore_text());
                 let _ = proxy.send_event(UserEvent::ApplyTheme(theme_str));
-                on_saved(autostart);
+                (cb.on_saved)(autostart);
                 let init_json = build_init_json(
                     &def,
                     &layouts_for_ipc,
@@ -254,8 +358,8 @@ fn apply_native_titlebar_theme(window: &tao::window::Window, theme: &str) {
 fn apply_native_titlebar_theme(_window: &tao::window::Window, _theme: &str) {}
 
 /// Full-engine Phrase Test Lab: simulates typing the entire phrase through the real `Engine`
-/// with the user's live config (URLs, snippets, auto-capitalize, 1-letter merge, typos & auto-hyphen!).
-fn run_test_phrase(phrase: &str, table: &LayoutTable, mut cfg: Config) -> String {
+/// with the user's live config (URLs, snippets + live date/time, auto-cap, auto-yo, typos & hyphens!).
+fn run_test_phrase(phrase: &str, table: &LayoutTable, mut cfg: Config, tz_offset_secs: i32) -> String {
     cfg.enabled = true;
     cfg.mode = SwitchMode::AutoFix;
 
@@ -284,13 +388,17 @@ fn run_test_phrase(phrase: &str, table: &LayoutTable, mut cfg: Config) -> String
     };
 
     let mut engine = Engine::new(cfg, table.clone(), models);
+    engine.set_tz_offset_secs(tz_offset_secs);
     if let Ok(ign) = std::fs::read_to_string(Config::ignore_path()) {
         engine.rules.load_ignore_text(&ign);
     }
     let mut cur_layout = src.id;
     let mut output = String::new();
     let mut events_log: Vec<String> = Vec::new();
-    let mut ts = 1000u64;
+    let mut ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(1_700_000_000_000);
 
     let mut chars_with_space: Vec<char> = phrase.chars().collect();
     if !matches!(
@@ -530,7 +638,7 @@ fn build_init_json(
     ign_json.push(']');
 
     format!(
-        "{{\"system_lang\":{},\"fixed_count\":{},\"config\":{{\"enabled\":{},\"mode\":{},\"ui_lang\":{},\"theme\":{},\"sensitivity\":{:.2},\"indicator_style\":{},\"show_osd\":{},\"osd_style\":{},\"osd_duration_ms\":{},\"sound_enabled\":{},\"auto_capitalize\":{},\"caps_lock_fix\":{},\"typo_fix\":{},\"auto_hyphen\":{},\"double_shift_switch\":{},\"pause_in_games\":{},\"pause_in_passwords\":{},\"auto_learn_on_undo\":{},\"start_with_os\":{},\"hotkey_convert\":{},\"hotkey_convert_line\":{},\"hotkey_convert_case\":{},\"hotkey_undo\":{},\"hotkey_pause\":{},\"app_rules\":{},\"snippets\":{}}},\"layouts\":{},\"running_apps\":{},\"ignore_words\":{}}}",
+        "{{\"system_lang\":{},\"fixed_count\":{},\"config\":{{\"enabled\":{},\"mode\":{},\"ui_lang\":{},\"theme\":{},\"sensitivity\":{:.2},\"indicator_style\":{},\"show_osd\":{},\"osd_style\":{},\"osd_duration_ms\":{},\"sound_enabled\":{},\"auto_capitalize\":{},\"caps_lock_fix\":{},\"typo_fix\":{},\"auto_hyphen\":{},\"auto_yo\":{},\"scroll_lock_led\":{},\"double_shift_switch\":{},\"pause_in_games\":{},\"pause_in_passwords\":{},\"auto_learn_on_undo\":{},\"start_with_os\":{},\"hotkey_convert\":{},\"hotkey_convert_line\":{},\"hotkey_convert_case\":{},\"hotkey_undo\":{},\"hotkey_pause\":{},\"app_rules\":{},\"snippets\":{}}},\"layouts\":{},\"running_apps\":{},\"ignore_words\":{}}}",
         json_escape(sys_lang),
         fixed_count,
         cfg.enabled,
@@ -547,6 +655,8 @@ fn build_init_json(
         cfg.caps_lock_fix,
         cfg.typo_fix,
         cfg.auto_hyphen,
+        cfg.auto_yo,
+        cfg.scroll_lock_led,
         cfg.double_shift_switch,
         cfg.pause_in_games,
         cfg.pause_in_passwords,
@@ -596,6 +706,8 @@ fn parse_save_payload(base_cfg: Config, json: &str) -> Option<(Config, Vec<Strin
     if let Some(b) = extract_bool(json, "\"caps_lock_fix\"") { cfg.caps_lock_fix = b; }
     if let Some(b) = extract_bool(json, "\"typo_fix\"") { cfg.typo_fix = b; }
     if let Some(b) = extract_bool(json, "\"auto_hyphen\"") { cfg.auto_hyphen = b; }
+    if let Some(b) = extract_bool(json, "\"auto_yo\"") { cfg.auto_yo = b; }
+    if let Some(b) = extract_bool(json, "\"scroll_lock_led\"") { cfg.scroll_lock_led = b; }
     if let Some(b) = extract_bool(json, "\"double_shift_switch\"") { cfg.double_shift_switch = b; }
     if let Some(b) = extract_bool(json, "\"pause_in_games\"") { cfg.pause_in_games = b; }
     if let Some(b) = extract_bool(json, "\"pause_in_passwords\"") { cfg.pause_in_passwords = b; }

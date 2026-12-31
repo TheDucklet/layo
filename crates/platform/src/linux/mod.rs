@@ -6,13 +6,17 @@
 
 pub mod wayland;
 
+use crate::wav::synth_wav;
 use layo_core::buffer::KeyStroke;
 use layo_core::config::Config;
-use layo_core::engine::{Engine, EngineAction, InputEvent};
+use layo_core::engine::{Engine, EngineAction, FeedbackKind, InputEvent};
 use layo_core::keymap::{script_for_lang, LayoutId, LayoutMap, LayoutTable};
 use layo_core::packs::registry_for_languages;
+use layo_core::snippets::{expand_clipboard_placeholder, needs_clipboard_placeholder};
 use std::path::PathBuf;
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 use x11rb::connection::Connection;
 use x11rb::protocol::record::{self, ConnectionExt as RecordExt};
@@ -31,6 +35,63 @@ pub(crate) fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+fn ensure_linux_wav(kind: FeedbackKind, name: &str) -> Option<PathBuf> {
+    let path = std::env::temp_dir().join(name);
+    if !path.exists() {
+        std::fs::write(&path, synth_wav(kind)).ok()?;
+    }
+    Some(path)
+}
+
+/// Play a short non-blocking synthesized chime on Linux via PipeWire (`pw-play`),
+/// PulseAudio (`paplay`), or ALSA (`aplay`). Silently no-ops if no audio tool is present.
+pub(crate) fn play_feedback(kind: FeedbackKind) {
+    static WAV_SW: OnceLock<Option<PathBuf>> = OnceLock::new();
+    static WAV_UN: OnceLock<Option<PathBuf>> = OnceLock::new();
+    static WAV_FX: OnceLock<Option<PathBuf>> = OnceLock::new();
+
+    let path_opt = match kind {
+        FeedbackKind::LayoutSwitch => WAV_SW.get_or_init(|| ensure_linux_wav(kind, "layo_snd_switch.wav")),
+        FeedbackKind::Undo => WAV_UN.get_or_init(|| ensure_linux_wav(kind, "layo_snd_undo.wav")),
+        FeedbackKind::Fix => WAV_FX.get_or_init(|| ensure_linux_wav(kind, "layo_snd_fix.wav")),
+    };
+    let Some(path) = path_opt else {
+        return;
+    };
+    let p = path.clone();
+    std::thread::spawn(move || {
+        for (cmd, extra) in [("pw-play", None), ("paplay", None), ("aplay", Some("-q"))] {
+            let mut c = Command::new(cmd);
+            if let Some(arg) = extra {
+                c.arg(arg);
+            }
+            if let Ok(mut child) = c.arg(&p).spawn() {
+                let _ = child.wait();
+                return;
+            }
+        }
+    });
+}
+
+pub fn play_test_sound() {
+    play_feedback(FeedbackKind::LayoutSwitch);
+}
+
+pub(crate) fn read_linux_clipboard() -> Option<String> {
+    for (cmd, args) in [
+        ("wl-paste", &["-n"][..]),
+        ("xclip", &["-o", "-selection", "clipboard"][..]),
+        ("xsel", &["--clipboard", "--output"][..]),
+    ] {
+        if let Ok(out) = Command::new(cmd).args(args).output() {
+            if out.status.success() {
+                return Some(String::from_utf8_lossy(&out.stdout).into_owned());
+            }
+        }
+    }
+    None
 }
 
 /// Convert X11 evdev keycode (`scancode + 8`) to normalized PS/2 Set-1 scancode.
@@ -301,11 +362,20 @@ pub fn run_daemon(_headless: bool) -> Result<(), String> {
         .map(|r| r.atom)
         .unwrap_or(0);
 
-    let cfg = Config::load_from_path(&Config::config_path());
+    let cfg_path = Config::config_path();
+    if !cfg_path.exists() {
+        let def = Config::default();
+        let _ = def.save_to_path(&cfg_path);
+        if def.start_with_os {
+            let _ = set_autostart(true);
+        }
+    }
+    let cfg = Config::load_from_path(&cfg_path);
     let layouts = query_installed_layouts();
     let codes: Vec<&str> = layouts.layouts.iter().map(|l| l.lang_code.as_str()).collect();
     let models = registry_for_languages(&codes);
     let mut engine = Engine::new(cfg, layouts, models);
+    engine.set_tz_offset_secs(crate::local_tz_offset_secs());
     if let Ok(ign) = std::fs::read_to_string(Config::ignore_path()) {
         engine.rules.load_ignore_text(&ign);
     }
@@ -406,6 +476,9 @@ pub fn run_daemon(_headless: bool) -> Result<(), String> {
                             &restore_text,
                             None,
                         );
+                        if engine.config.sound_enabled {
+                            play_feedback(FeedbackKind::Undo);
+                        }
                     }
                     continue;
                 }
@@ -466,20 +539,30 @@ pub fn run_daemon(_headless: bool) -> Result<(), String> {
                     backspace_count,
                     replacement,
                     delimiter,
+                    feedback,
                     ..
                 } => {
                     if let Some(tmap) = engine.layouts.by_id(target_layout).cloned() {
                         let extra = if delimiter.is_some() { 1 } else { 0 };
                         ignore_until_ms = now_ms() + 140;
                         switch_x11_group(&ctrl_conn, target_layout);
+                        let final_text = if needs_clipboard_placeholder(&replacement) {
+                            let clip = read_linux_clipboard();
+                            expand_clipboard_placeholder(&replacement, clip.as_deref())
+                        } else {
+                            replacement
+                        };
                         xtest_send_backspaces_and_keys(
                             &ctrl_conn,
                             root,
                             backspace_count + extra,
                             &tmap,
-                            &replacement,
+                            &final_text,
                             delimiter,
                         );
+                        if engine.config.sound_enabled {
+                            play_feedback(feedback);
+                        }
                     }
                 }
                 EngineAction::FixCapsLock {
@@ -499,10 +582,16 @@ pub fn run_daemon(_headless: bool) -> Result<(), String> {
                             &replacement,
                             delimiter,
                         );
+                        if engine.config.sound_enabled {
+                            play_feedback(FeedbackKind::Fix);
+                        }
                     }
                 }
                 EngineAction::SwitchOnly { target_layout, .. } => {
                     switch_x11_group(&ctrl_conn, target_layout);
+                    if engine.config.sound_enabled {
+                        play_feedback(FeedbackKind::LayoutSwitch);
+                    }
                 }
                 _ => {}
             }

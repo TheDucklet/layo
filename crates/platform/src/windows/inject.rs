@@ -12,9 +12,9 @@ use windows_sys::Win32::System::DataExchange::{
 };
 use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
-    KEYEVENTF_UNICODE, VK_BACK, VK_CAPITAL, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_MENU,
-    VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_SHIFT,
+    GetAsyncKeyState, GetKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
+    KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VK_BACK, VK_CAPITAL, VK_CONTROL, VK_LCONTROL, VK_LMENU,
+    VK_LSHIFT, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_SCROLL, VK_SHIFT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId, PostMessageW, GUITHREADINFO,
@@ -131,6 +131,21 @@ pub fn replace_text(backspace_count: usize, text: &str, delimiter: Option<char>)
 pub fn toggle_capslock() {
     let inputs = [vk_input(VK_CAPITAL, false), vk_input(VK_CAPITAL, true)];
     send_batch(&inputs);
+}
+
+/// Synchronize the hardware Scroll Lock keyboard LED with active non-Latin layout state
+/// (`want_on = true` when non-Latin layout is active, `false` for Latin/EN). Zero extra RAM!
+pub fn sync_scroll_lock_led(want_on: bool) {
+    let is_on = unsafe { (GetKeyState(VK_SCROLL as i32) & 1) != 0 };
+    if is_on != want_on {
+        let inputs = [vk_input(VK_SCROLL, false), vk_input(VK_SCROLL, true)];
+        send_batch(&inputs);
+    }
+}
+
+/// Read current Unicode text from the Windows clipboard (used for `{clip}`/`{буфер}` snippets).
+pub fn read_clipboard_text_safe() -> Option<String> {
+    read_clipboard_text()
 }
 
 /// Erase typed characters and replay raw ASCII keys as real VK strokes so Windows native CJK IME opens candidates.
