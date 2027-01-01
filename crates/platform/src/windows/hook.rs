@@ -14,7 +14,9 @@ use crate::windows::inject::{
     convert_selected_case, convert_selected_text, read_clipboard_text_safe, replay_ascii_to_ime,
     replace_text, switch_layout, sync_scroll_lock_led, toggle_capslock, LAYO_MAGIC,
 };
-use crate::windows::ipc::{create_reload_event, poll_reload_event, SingleInstanceGuard};
+use crate::windows::ipc::{
+    create_reload_event, handle_self_install_or_acquire, poll_reload_event, StartupOutcome,
+};
 use crate::windows::layout::{foreground_layout, query_installed_layouts};
 use crate::windows::osd::OsdController;
 use crate::windows::sound::{init_audio, play_feedback, wake_audio};
@@ -212,11 +214,20 @@ pub fn run_daemon(headless: bool) -> Result<(), String> {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
 
-    let Some(_guard) = SingleInstanceGuard::try_acquire() else {
-        if !headless {
-            spawn_settings_window(0);
-        }
-        return Ok(());
+    let no_self_install = std::env::args().any(|a| a == "--no-self-install");
+    let open_settings_arg = std::env::args().any(|a| a == "--open-settings");
+
+    let (_guard, open_settings_after_upgrade) = match handle_self_install_or_acquire(
+        headless,
+        no_self_install,
+        open_settings_arg,
+        || spawn_settings_window(0),
+    ) {
+        StartupOutcome::RunDaemon {
+            guard,
+            open_settings,
+        } => (guard, open_settings),
+        StartupOutcome::ExitNow => return Ok(()),
     };
 
     let cfg_path = Config::config_path();
@@ -525,7 +536,7 @@ pub fn run_daemon(headless: bool) -> Result<(), String> {
         });
     });
 
-    if is_first_launch && !headless {
+    if (is_first_launch || open_settings_after_upgrade) && !headless {
         spawn_settings_window(0);
     }
 

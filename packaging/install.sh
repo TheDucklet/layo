@@ -57,7 +57,9 @@ if [ -n "$EXPECTED" ]; then
 fi
 
 chmod +x "$TMP_BIN"
-mv "$TMP_BIN" "${INSTALL_DIR}/layo"
+pkill -x layo 2>/dev/null || true
+sleep 0.2
+mv -f "$TMP_BIN" "${INSTALL_DIR}/layo"
 echo "Installed Layo to ${INSTALL_DIR}/layo"
 
 if [ "$OS" = "Linux" ]; then
