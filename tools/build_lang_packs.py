@@ -98,6 +98,7 @@ LANG_META: dict[str, tuple[int, bool]] = {
 # never block real short words in other layouts (e.g. OCR `lf` from `If` blocking RU `да`!)
 CORPUS_NOISE_EXCLUDE: dict[str, set[str]] = {
     "en": {"lf", "ln", "ls", "lt", "lm", "ll", "ve", "le", "ii", "iii", "iv", "vi"},
+    "ru": {"рш"},
 }
 
 # Modern everyday chat slang & dev shorthand (supplements formal subtitle corpora, < 1 KB impact)

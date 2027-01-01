@@ -492,7 +492,8 @@ pub fn run_daemon(_headless: bool) -> Result<(), String> {
             let cur_group = current_x11_group(&ctrl_conn);
             let action = match detail {
                 22 => engine.process_event(InputEvent::Backspace),
-                110 | 111 | 113 | 114 | 115 | 116 => engine.process_event(InputEvent::CursorNavigated),
+                113 | 114 => engine.process_event(InputEvent::CursorNavigated),
+                110 | 111 | 115 | 116 => engine.process_event(InputEvent::MouseClicked),
                 65 | 36 | 23 => {
                     let ch = match detail {
                         36 => '\r',

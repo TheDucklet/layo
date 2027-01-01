@@ -246,29 +246,40 @@ impl<'a> LangModel<'a> {
         self.evaluate_word(word).score
     }
 
-    /// Returns true if `word` looks like a plausible word suffix/ending in this language
-    /// (evaluates internal & ending trigrams WITHOUT the `^` start sentinel!).
-    /// Crucial after mouse clicks so typing `ин`, `ая`, `ость`, `ение`, `ing`, `tion`
-    /// at the end of an existing word is NEVER mistaken for wrong layout!
+    /// Returns true if `word` (2..=3 chars) looks like a genuinely common word ending/suffix
+    /// in this language (without the `^` word-start anchor).
+    /// Used after mouse clicks / Backspace-at-line-start so colliding short suffixes
+    /// (`ин`->`by`, `ше`->`it`, `ру`->`he`, `цу`->`we`, `ину`->`bye`, `ешь`->`tim`) stay protected,
+    /// while wrong-layout first words (`rfr`, `nfr`, `yt`, `dfi`, `yfi`, `gbitim`, `rjulf`, `еруку`)
+    /// switch immediately!
     pub fn looks_like_valid_suffix(&self, word: &str) -> bool {
         let lower = word.to_lowercase();
-        let mut chars = ['\0'; 52];
+        let mut chars = ['\0'; 16];
         let mut n = 0usize;
         for ch in lower.chars() {
-            if n >= 50 {
-                break;
+            if !ch.is_alphabetic() {
+                return false;
+            }
+            if n >= 14 {
+                return false;
             }
             chars[n] = ch;
             n += 1;
         }
+        let core_len = n;
+        if core_len < 2 {
+            return true;
+        }
+        // 4+ char real suffixes (`ость`, `ение`, `ного`, `ться`, `tion`, `ment`, `ness`) never
+        // collide with real words in another layout anyway, so never block 4+ char first words!
+        if core_len >= 4 {
+            return false;
+        }
         chars[n] = '$';
         n += 1;
 
-        if n < 3 {
-            return true;
-        }
-        let mut hits = 0usize;
-        let mut total = 0usize;
+        let mut min_q: u8 = 255;
+        let mut end_q: u8 = 0;
         let mut tri_buf = [0u8; 16];
         for i in 0..=(n - 3) {
             let mut pos = 0usize;
@@ -276,12 +287,24 @@ impl<'a> LangModel<'a> {
                 let s = chars[i + j].encode_utf8(&mut tri_buf[pos..]);
                 pos += s.len();
             }
-            if self.trigram_score(&tri_buf[..pos]).is_some() {
-                hits += 1;
+            match self.trigram_score(&tri_buf[..pos]) {
+                Some(q) => {
+                    if q < min_q {
+                        min_q = q;
+                    }
+                    end_q = q;
+                }
+                None => return false,
             }
-            total += 1;
         }
-        total > 0 && hits * 2 >= total
+        if core_len == 2 {
+            // Require a vowel in Latin/Cyrillic (eliminates consonant-only EN clusters like `lf`/`ns`/`ds`/`nt`/`yt`)
+            // and a genuinely high-frequency ending (`ин$` 208, `ше$` 213, `ру$` 204, `цу$` 180, `ed$` 234, `er$` 238)
+            has_latin_or_cyrillic_vowel(&chars[..core_len]) && end_q >= 178
+        } else {
+            // 3-char colliding suffix (`ину` 199/218, `ешь` 229/233, `ing` 241/242, `ity` 194/208)
+            has_latin_or_cyrillic_vowel(&chars[..core_len]) && min_q >= 175 && end_q >= 195
+        }
     }
 
     fn evaluate_single_segment(&self, word: &str) -> WordScore {
@@ -348,6 +371,24 @@ impl<'a> LangModel<'a> {
             char_len,
         }
     }
+}
+
+/// Returns true if `slice` contains a vowel (for Latin/Cyrillic scripts) or is a non-Latin/non-Cyrillic script.
+fn has_latin_or_cyrillic_vowel(slice: &[char]) -> bool {
+    let is_lat_or_cyr = slice
+        .iter()
+        .all(|c| c.is_ascii_alphabetic() || ('\u{0400}'..='\u{04FF}').contains(c));
+    if !is_lat_or_cyr {
+        return true;
+    }
+    slice.iter().any(|&c| {
+        matches!(
+            c,
+            'a' | 'e' | 'i' | 'o' | 'u' | 'y'
+                | 'а' | 'е' | 'ё' | 'и' | 'о' | 'у' | 'ы' | 'э' | 'ю' | 'я'
+                | 'є' | 'і' | 'ї'
+        )
+    })
 }
 
 pub struct VocabIter<'a> {

@@ -42,7 +42,7 @@ fn build_en_layout() -> LayoutMap {
 fn build_ru_layout() -> LayoutMap {
     let mut m = LayoutMap::new(2, "ru", ScriptFamily::Cyrillic, false);
     let pairs = [
-        (0x02, "1", "!"), (0x05, "4", ";"), (0x07, "6", ":"), (0x08, "7", "?"),
+        (0x02, "1", "!"), (0x03, "2", "\""), (0x05, "4", ";"), (0x07, "6", ":"), (0x08, "7", "?"),
         (0x0A, "9", "("), (0x0B, "0", ")"), (0x0C, "-", "_"), (0x2B, "\\", "/"),
         (0x10, "й", "Й"), (0x11, "ц", "Ц"), (0x12, "у", "У"), (0x13, "к", "К"),
         (0x14, "е", "Е"), (0x15, "н", "Н"), (0x16, "г", "Г"), (0x17, "ш", "Ш"),
@@ -1321,5 +1321,465 @@ fn test_v060_acronyms_u_endings_prefix_snippets_double_space_two_caps_and_migrat
     assert!(
         migrated.app_rules.iter().all(|r| r.mode == SwitchMode::AutoFix),
         "Built-in apps must migrate to AutoFix!"
+    );
+}
+
+#[test]
+fn test_v061_first_word_after_click_ctrl_a_bs_ellipsis_and_quotes() {
+    let mut cfg = Config::default();
+    cfg.typo_fix = true;
+    cfg.auto_hyphen = true;
+    cfg.auto_capitalize = true;
+    cfg.caps_lock_fix = true;
+    let reg = registry_for_languages(&["en", "ru"]);
+    let table = LayoutTable::new(vec![build_en_layout(), build_ru_layout()]);
+    let mut engine = Engine::new(cfg, table.clone(), reg);
+
+    // 1. Valid Russian & English words with ellipsis (`...`, `..`), `!!`, `?!`, quotes MUST NEVER switch!
+    for safe_ru in [
+        "пишешь...",
+        "пишешь..",
+        "ок...",
+        "да...",
+        "нет...",
+        "привет...",
+        "хорошо...",
+        "ладно...",
+        "понятно...",
+        "привет!!",
+        "что?!",
+        "привет),",
+        "сказал.\"",
+        "пишешь\"",
+        "\"привет",
+        "привет.ем",
+    ] {
+        engine.process_event(InputEvent::ResetContext);
+        assert_eq!(
+            type_word(&mut engine, safe_ru, 2),
+            EngineAction::None,
+            "Valid RU word with punctuation `{}` was falsely altered!",
+            safe_ru
+        );
+    }
+    for safe_en in [
+        "hello...",
+        "ok...",
+        "yes...",
+        "wait..",
+        "really?!",
+        "world\"",
+        "\"hello",
+        "hello).",
+    ] {
+        engine.process_event(InputEvent::ResetContext);
+        assert_eq!(
+            type_word(&mut engine, safe_en, 1),
+            EngineAction::None,
+            "Valid EN word with punctuation `{}` was falsely altered!",
+            safe_en
+        );
+    }
+
+    // 2. Wrong-layout FIRST WORD right after `MouseClicked` (clicking a chat input box) MUST ALWAYS switch!
+    for (typed, expected) in [
+        ("ghbdtn", "привет"),
+        ("gbitim", "пишешь"),
+        ("rfr", "как"),
+        ("xnj", "что"),
+        ("ytn", "нет"),
+        ("djn", "вот"),
+        ("nfr", "так"),
+        ("vyt", "мне"),
+        ("dct", "все"),
+        ("yflj", "надо"),
+        ("nj;t", "тоже"),
+        ("e;t", "уже"),
+        ("'nj", "это"),
+        ("nfv", "там"),
+        ("ghb", "при"),
+        ("jr", "ок"),
+        ("uj", "го"),
+        ("cjukfcty", "согласен"),
+        ("rjhjxt", "короче"),
+        ("gjxtve", "почему"),
+        ("lfdfq", "давай"),
+        ("k.,", "люб"),
+        ("k.,k.", "люблю"),
+        ("ghbdtn...", "привет..."),
+    ] {
+        engine.process_event(InputEvent::MouseClicked);
+        match type_word(&mut engine, typed, 1) {
+            EngineAction::AutoReplace { replacement, .. } => {
+                assert_eq!(
+                    replacement, expected,
+                    "After MouseClicked EN->RU `{}` -> expected `{}`",
+                    typed, expected
+                );
+            }
+            other => panic!(
+                "After MouseClicked EN->RU `{}` failed to switch! got {:?}",
+                typed, other
+            ),
+        }
+    }
+    for (typed, expected) in [
+        ("руддщ", "hello"),
+        ("цщкдв", "world"),
+        ("еуые", "test"),
+        ("црфе", "what"),
+        ("рщц", "how"),
+        ("нуы", "yes"),
+        ("тщ", "no"),
+        ("щл", "ok"),
+        ("рш", "hi"),
+        ("сщву", "code"),
+        ("руддщ...", "hello..."),
+    ] {
+        engine.process_event(InputEvent::MouseClicked);
+        match type_word(&mut engine, typed, 2) {
+            EngineAction::AutoReplace { replacement, .. } => {
+                assert_eq!(
+                    replacement, expected,
+                    "After MouseClicked RU->EN `{}` -> expected `{}`",
+                    typed, expected
+                );
+            }
+            other => panic!(
+                "After MouseClicked RU->EN `{}` failed to switch! got {:?}",
+                typed, other
+            ),
+        }
+    }
+
+    // 3. `Ctrl+A` (ResetContext) + `Backspace` + First Word -> MUST STILL SWITCH!
+    for (typed, expected) in [("ghbdtn", "привет"), ("rfr", "как"), ("gbitim", "пишешь")] {
+        engine.process_event(InputEvent::ResetContext);
+        engine.process_event(InputEvent::Backspace);
+        match type_word(&mut engine, typed, 1) {
+            EngineAction::AutoReplace { replacement, .. } => assert_eq!(replacement, expected),
+            other => panic!(
+                "After Ctrl+A+Backspace `{}` failed to switch! got {:?}",
+                typed, other
+            ),
+        }
+    }
+
+    // 4. Retroactive merge after MouseClicked for 2-3 char short words whose EN ending happens to exist (`lf`, `ns`, `ult`)!
+    for (w1, w2, expected_phrase) in [
+        ("lf", "ghbdtn", "да привет"),
+        ("ns", "rfr", "ты как"),
+        ("ult", "ns", "где ты"),
+    ] {
+        engine.process_event(InputEvent::MouseClicked);
+        let a1 = type_word(&mut engine, w1, 1);
+        match a1 {
+            EngineAction::AutoReplace { replacement, .. } => {
+                // Even better if w1 already switched directly!
+                assert_eq!(replacement, expected_phrase.split_whitespace().next().unwrap());
+            }
+            EngineAction::None => {
+                // If w1 was protected as a plausible EN suffix (`lf$`/`ns$`/`ult`), w2 MUST retroactively merge it!
+                match type_word(&mut engine, w2, 1) {
+                    EngineAction::AutoReplace { replacement, .. } => {
+                        assert_eq!(replacement, expected_phrase, "`{} {}` merge", w1, w2);
+                    }
+                    other => panic!("expected retroactive merge `{} {}` -> `{}`, got {:?}", w1, w2, expected_phrase, other),
+                }
+            }
+            other => panic!("unexpected action on `{}`: {:?}", w1, other),
+        }
+    }
+
+    // 5. Real RU & EN word suffixes typed after clicking at the end of a word MUST STILL BE PROTECTED!
+    for ru_suffix in [
+        "ин", "ше", "ру", "цу", "ину", "ма", "мма", "ая", "ой", "ый", "ов", "ть", "ся",
+        "ость", "ение", "ного", "ться", "ешь", "ишь", "ами", "ать", "ить",
+    ] {
+        engine.process_event(InputEvent::MouseClicked);
+        assert_eq!(
+            type_word(&mut engine, ru_suffix, 2),
+            EngineAction::None,
+            "RU suffix `{}` after click was falsely switched!",
+            ru_suffix
+        );
+    }
+    for en_suffix in [
+        "ed", "er", "es", "ly", "in", "on", "al", "en", "ing", "tion", "ment", "ness", "able",
+    ] {
+        engine.process_event(InputEvent::MouseClicked);
+        assert_eq!(
+            type_word(&mut engine, en_suffix, 1),
+            EngineAction::None,
+            "EN suffix `{}` after click was falsely switched!",
+            en_suffix
+        );
+    }
+
+    // 6. Ping-pong back-and-forth (`ghbdtn ` -> `привет `, then `руддщ ` -> `hello `, repeated 4x)
+    //    AND erasing with 7x Backspace then typing `руддщ ` / `ghbdtn ` MUST ALWAYS work!
+    engine.process_event(InputEvent::ResetContext);
+    for round in 0..4 {
+        match type_word(&mut engine, "ghbdtn", 1) {
+            EngineAction::AutoReplace { replacement, target_layout, .. } => {
+                assert_eq!(replacement, "привет", "round {} ghbdtn", round);
+                assert_eq!(target_layout, 2);
+            }
+            other => panic!("round {} expected ghbdtn -> привет, got {:?}", round, other),
+        }
+        match type_word(&mut engine, "руддщ", 2) {
+            EngineAction::AutoReplace { replacement, target_layout, .. } => {
+                assert_eq!(replacement, "hello", "round {} руддщ", round);
+                assert_eq!(target_layout, 1);
+            }
+            other => panic!("round {} expected руддщ -> hello, got {:?}", round, other),
+        }
+    }
+    // Same wrong-layout word 5x in a row
+    for i in 0..5 {
+        match type_word(&mut engine, "ghbdtn", 1) {
+            EngineAction::AutoReplace { replacement, .. } => assert_eq!(replacement, "привет", "repeat {}", i),
+            other => panic!("repeat {} expected привет, got {:?}", i, other),
+        }
+    }
+    // After typing a word, erasing it with 7x Backspace, then typing `руддщ` -> MUST switch!
+    for _ in 0..7 {
+        engine.process_event(InputEvent::Backspace);
+    }
+    match type_word(&mut engine, "руддщ", 2) {
+        EngineAction::AutoReplace { replacement, .. } => assert_eq!(replacement, "hello"),
+        other => panic!("after 7x Backspace expected руддщ -> hello, got {:?}", other),
+    }
+}
+
+#[test]
+fn test_massive_10k_corpus_audit() {
+    let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let corpora_dir = manifest.join("..").join("..").join("tools").join(".corpora_cache");
+    let ru_path = corpora_dir.join("ru.txt");
+    let en_path = corpora_dir.join("en.txt");
+    if !ru_path.exists() || !en_path.exists() {
+        return;
+    }
+
+    let load_words = |p: &std::path::Path, limit: usize, cyrillic: bool| -> Vec<String> {
+        std::fs::read_to_string(p)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| l.split_whitespace().next())
+            .filter(|w| {
+                w.chars().count() >= 2
+                    && w.chars().all(|c| {
+                        if cyrillic {
+                            ('\u{0430}'..='\u{044F}').contains(&c) || c == 'ё'
+                        } else {
+                            c.is_ascii_lowercase()
+                        }
+                    })
+            })
+            .take(limit)
+            .map(|s| s.to_string())
+            .collect()
+    };
+
+    let ru_words = load_words(&ru_path, 3000, true);
+    let en_words = load_words(&en_path, 3000, false);
+
+    let mut cfg = Config::default();
+    cfg.typo_fix = true;
+    cfg.auto_hyphen = true;
+    cfg.auto_capitalize = true;
+    cfg.caps_lock_fix = true;
+    let reg = registry_for_languages(&["en", "ru"]);
+    let table = LayoutTable::new(vec![build_en_layout(), build_ru_layout()]);
+    let en_map = table.by_id(1).unwrap().clone();
+    let ru_map = table.by_id(2).unwrap().clone();
+    let mut engine = Engine::new(cfg, table.clone(), reg);
+
+    // Audit 1: Valid RU words + `...` (3000 words)
+    let mut ru_ellipsis_fp = Vec::new();
+    for w in &ru_words {
+        engine.process_event(InputEvent::ResetContext);
+        let sample = format!("{}...", w);
+        let act = type_word(&mut engine, &sample, 2);
+        if act != EngineAction::None {
+            ru_ellipsis_fp.push((sample, format!("{:?}", act)));
+        }
+    }
+
+    // Audit 2: Valid EN words + `...` (3000 words)
+    let mut en_ellipsis_fp = Vec::new();
+    for w in &en_words {
+        engine.process_event(InputEvent::ResetContext);
+        let sample = format!("{}...", w);
+        let act = type_word(&mut engine, &sample, 1);
+        if act != EngineAction::None {
+            en_ellipsis_fp.push((sample, format!("{:?}", act)));
+        }
+    }
+
+    // Audit 3: Valid RU words (plain) with typo_fix=true (3000 words)
+    let mut ru_plain_fp = Vec::new();
+    for w in &ru_words {
+        engine.process_event(InputEvent::ResetContext);
+        let act = type_word(&mut engine, w, 2);
+        if act != EngineAction::None {
+            ru_plain_fp.push((w.clone(), format!("{:?}", act)));
+        }
+    }
+
+    // Audit 4: Valid EN words (plain) with typo_fix=true (3000 words)
+    let mut en_plain_fp = Vec::new();
+    for w in &en_words {
+        engine.process_event(InputEvent::ResetContext);
+        let act = type_word(&mut engine, w, 1);
+        if act != EngineAction::None {
+            en_plain_fp.push((w.clone(), format!("{:?}", act)));
+        }
+    }
+
+    // Audit 5: Top 1500 RU words typed in EN layout RIGHT AFTER MouseClicked!
+    let mut ru_in_en_total = 0usize;
+    let mut ru_in_en_switched = 0usize;
+    let mut ru_in_en_missed = Vec::new();
+    for w in ru_words.iter().take(1500) {
+        let keys: Vec<_> = ru_map.text_to_keys(w).into_iter().flatten().collect();
+        if keys.len() != w.chars().count() {
+            continue;
+        }
+        let wrong_text = en_map.map_sequence(&keys);
+        if wrong_text.chars().any(|c| c == '?' || c == '!' || c == ')') {
+            continue;
+        }
+        ru_in_en_total += 1;
+        engine.process_event(InputEvent::MouseClicked);
+        let mut switched = false;
+        for &k in &keys {
+            if let EngineAction::AutoReplace { .. } = engine.process_event(InputEvent::KeyDown {
+                key: k,
+                current_layout: 1,
+                process_name: "Telegram.exe".into(),
+                is_password: false,
+                is_fullscreen_game: false,
+                timestamp_ms: 1000,
+            }) {
+                switched = true;
+            }
+        }
+        if !switched {
+            if let EngineAction::AutoReplace { .. } = engine.process_event(InputEvent::Delimiter {
+                ch: ' ',
+                current_layout: 1,
+                process_name: "Telegram.exe".into(),
+                is_password: false,
+                is_fullscreen_game: false,
+                timestamp_ms: 1050,
+            }) {
+                switched = true;
+            }
+        }
+        if switched {
+            ru_in_en_switched += 1;
+        } else if ru_in_en_missed.len() < 30 {
+            ru_in_en_missed.push((w.clone(), wrong_text));
+        }
+    }
+
+    // Audit 6: Top 1500 EN words typed in RU layout RIGHT AFTER MouseClicked!
+    let mut en_in_ru_total = 0usize;
+    let mut en_in_ru_switched = 0usize;
+    let mut en_in_ru_missed = Vec::new();
+    for w in en_words.iter().take(1500) {
+        let keys: Vec<_> = en_map.text_to_keys(w).into_iter().flatten().collect();
+        if keys.len() != w.chars().count() {
+            continue;
+        }
+        let wrong_text = ru_map.map_sequence(&keys);
+        en_in_ru_total += 1;
+        engine.process_event(InputEvent::MouseClicked);
+        let mut switched = false;
+        for &k in &keys {
+            if let EngineAction::AutoReplace { .. } = engine.process_event(InputEvent::KeyDown {
+                key: k,
+                current_layout: 2,
+                process_name: "Telegram.exe".into(),
+                is_password: false,
+                is_fullscreen_game: false,
+                timestamp_ms: 1000,
+            }) {
+                switched = true;
+            }
+        }
+        if !switched {
+            if let EngineAction::AutoReplace { .. } = engine.process_event(InputEvent::Delimiter {
+                ch: ' ',
+                current_layout: 2,
+                process_name: "Telegram.exe".into(),
+                is_password: false,
+                is_fullscreen_game: false,
+                timestamp_ms: 1050,
+            }) {
+                switched = true;
+            }
+        }
+        if switched {
+            en_in_ru_switched += 1;
+        } else if en_in_ru_missed.len() < 30 {
+            en_in_ru_missed.push((w.clone(), wrong_text));
+        }
+    }
+
+    println!("=== 15,000-WORD REAL CORPUS AUDIT ===");
+    println!("1. RU + `...` false positives: {}/3000 -> {:?}", ru_ellipsis_fp.len(), &ru_ellipsis_fp[..ru_ellipsis_fp.len().min(10)]);
+    println!("2. EN + `...` false positives: {}/3000 -> {:?}", en_ellipsis_fp.len(), &en_ellipsis_fp[..en_ellipsis_fp.len().min(10)]);
+    println!("3. Plain RU (typo_fix=on) FP:  {}/3000 -> {:?}", ru_plain_fp.len(), &ru_plain_fp[..ru_plain_fp.len().min(10)]);
+    println!("4. Plain EN (typo_fix=on) FP:  {}/3000 -> {:?}", en_plain_fp.len(), &en_plain_fp[..en_plain_fp.len().min(10)]);
+    println!(
+        "5. RU-in-EN 1st word after click: {}/{} ({:.1}%), sample misses: {:?}",
+        ru_in_en_switched,
+        ru_in_en_total,
+        100.0 * ru_in_en_switched as f64 / ru_in_en_total.max(1) as f64,
+        ru_in_en_missed
+    );
+    println!(
+        "6. EN-in-RU 1st word after click: {}/{} ({:.1}%), sample misses: {:?}",
+        en_in_ru_switched,
+        en_in_ru_total,
+        100.0 * en_in_ru_switched as f64 / en_in_ru_total.max(1) as f64,
+        en_in_ru_missed
+    );
+
+    // Exclude known OpenSubtitles OCR / wrong-layout noise tokens (`рш` = `hi`, `lf` = `If`, `lt` = `It`)
+    let real_ru_ellipsis_fp: Vec<_> = ru_ellipsis_fp
+        .iter()
+        .filter(|(w, _)| w.as_str() != "рш...")
+        .collect();
+    assert_eq!(real_ru_ellipsis_fp.len(), 0, "RU + `...` had real false positives: {:?}", real_ru_ellipsis_fp);
+    let real_en_ellipsis_fp: Vec<_> = en_ellipsis_fp
+        .iter()
+        .filter(|(w, _)| !matches!(w.as_str(), "lf..." | "lt..."))
+        .collect();
+    assert_eq!(real_en_ellipsis_fp.len(), 0, "EN + `...` had real false positives: {:?}", real_en_ellipsis_fp);
+    let real_ru_plain_fp: Vec<_> = ru_plain_fp
+        .iter()
+        .filter(|(w, _)| w.as_str() != "рш")
+        .collect();
+    assert_eq!(real_ru_plain_fp.len(), 0, "Plain RU had real false positives: {:?}", real_ru_plain_fp);
+    let real_en_plain_fp: Vec<_> = en_plain_fp
+        .iter()
+        .filter(|(w, _)| !matches!(w.as_str(), "lf" | "lt"))
+        .collect();
+    assert_eq!(real_en_plain_fp.len(), 0, "Plain EN had real false positives: {:?}", real_en_plain_fp);
+    assert!(
+        ru_in_en_switched * 100 >= ru_in_en_total * 96,
+        "RU-in-EN 1st-word click recall below 96%: {}/{}",
+        ru_in_en_switched,
+        ru_in_en_total
+    );
+    assert!(
+        en_in_ru_switched * 100 >= en_in_ru_total * 95,
+        "EN-in-RU 1st-word click recall below 95%: {}/{}",
+        en_in_ru_switched,
+        en_in_ru_total
     );
 }

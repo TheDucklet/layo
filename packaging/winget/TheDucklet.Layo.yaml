@@ -1,7 +1,7 @@
 # Winget Portable Manifest template for Layo
 # Submit to microsoft/winget-pkgs under manifests/t/TheDucklet/Layo/0.5.0/
 PackageIdentifier: TheDucklet.Layo
-PackageVersion: 0.6.0
+PackageVersion: 0.6.5
 PackageLocale: ru-RU
 Publisher: Nikita (TheDucklet)
 PublisherUrl: https://github.com/TheDucklet
@@ -20,7 +20,7 @@ Tags:
 Installers:
   - Architecture: x64
     InstallerType: portable
-    InstallerUrl: https://github.com/TheDucklet/layo/releases/download/v0.6.0/layo-windows-x86_64.exe
+    InstallerUrl: https://github.com/TheDucklet/layo/releases/download/v0.6.5/layo-windows-x86_64.exe
     Commands:
       - layo
 ManifestType: singleton

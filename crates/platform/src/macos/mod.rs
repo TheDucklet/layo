@@ -493,7 +493,8 @@ unsafe extern "C" fn event_tap_callback(
     let cur_layout = current_tis_layout_id();
     let action = match vk {
         51 => st.engine.process_event(InputEvent::Backspace),
-        123 | 124 | 125 | 126 | 115 | 119 => st.engine.process_event(InputEvent::CursorNavigated),
+        123 | 124 => st.engine.process_event(InputEvent::CursorNavigated),
+        125 | 126 | 115 | 119 => st.engine.process_event(InputEvent::MouseClicked),
         49 | 36 | 48 => {
             let ch = match vk {
                 36 => '\r',

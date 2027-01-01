@@ -34,6 +34,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 pub const WM_TRAY_ICON: u32 = WM_APP + 1;
+pub const WM_TRAY_UPDATE: u32 = WM_APP + 2;
 
 pub const CMD_TOGGLE_ENABLED: usize = 1001;
 pub const CMD_MODE_AUTO: usize = 1002;
@@ -53,6 +54,7 @@ thread_local! {
     static TRAY_CALLBACK: RefCell<Option<Box<dyn FnMut(usize)>>> = RefCell::new(None);
     static TRAY_STATE_FN: RefCell<Option<Box<dyn Fn() -> TrayMenuState>>> = RefCell::new(None);
     static TRAY_READD_FN: RefCell<Option<Box<dyn Fn()>>> = RefCell::new(None);
+    static TRAY_UPDATE_FN: RefCell<Option<Box<dyn Fn(bool, u32)>>> = RefCell::new(None);
 }
 
 #[derive(Clone, Debug)]
@@ -145,6 +147,16 @@ impl TrayIcon {
                     }
                 }));
             });
+            TRAY_UPDATE_FN.with(|u| {
+                *u.borrow_mut() = Some(Box::new(move |enabled, fixed_count| {
+                    modify_tray_icon(
+                        hwnd_copy,
+                        if enabled { active_copy } else { paused_copy },
+                        enabled,
+                        fixed_count,
+                    );
+                }));
+            });
 
             Some(Self {
                 hwnd,
@@ -158,27 +170,51 @@ impl TrayIcon {
         self.update_status(!paused, 0);
     }
 
-    pub fn update_status(&self, enabled: bool, fixed_count: u32) {
-        unsafe {
-            let mut nid: NOTIFYICONDATAW = core::mem::zeroed();
-            nid.cbSize = core::mem::size_of::<NOTIFYICONDATAW>() as u32;
-            nid.hWnd = self.hwnd;
-            nid.uID = 1;
-            nid.uFlags = NIF_ICON | NIF_TIP;
-            nid.hIcon = if enabled { self.icon_active } else { self.icon_paused };
-            let tip_str = if !enabled {
-                "Layo (Пауза)".to_string()
-            } else if fixed_count > 0 {
-                format!("Layo · исправлено: {}", fixed_count)
-            } else {
-                "Layo · активен".to_string()
-            };
-            let tip: Vec<u16> = tip_str.encode_utf16().collect();
-            let copy_len = tip.len().min(nid.szTip.len() - 1);
-            nid.szTip[..copy_len].copy_from_slice(&tip[..copy_len]);
-            Shell_NotifyIconW(NIM_MODIFY, &nid);
+    /// 100% non-blocking (~1 µs) tray tooltip update safe to call from `WH_KEYBOARD_LL`!
+    /// Never invokes blocking `Shell_NotifyIconW` IPC inside the low-level keyboard hook.
+    pub fn post_update_status(&self, enabled: bool, fixed_count: u32) {
+        if !self.hwnd.is_null() {
+            unsafe {
+                PostMessageW(
+                    self.hwnd,
+                    WM_TRAY_UPDATE,
+                    if enabled { 1 } else { 0 },
+                    fixed_count as isize,
+                );
+            }
         }
     }
+
+    pub fn update_status(&self, enabled: bool, fixed_count: u32) {
+        unsafe {
+            modify_tray_icon(
+                self.hwnd,
+                if enabled { self.icon_active } else { self.icon_paused },
+                enabled,
+                fixed_count,
+            );
+        }
+    }
+}
+
+unsafe fn modify_tray_icon(hwnd: HWND, hicon: HICON, enabled: bool, fixed_count: u32) {
+    let mut nid: NOTIFYICONDATAW = core::mem::zeroed();
+    nid.cbSize = core::mem::size_of::<NOTIFYICONDATAW>() as u32;
+    nid.hWnd = hwnd;
+    nid.uID = 1;
+    nid.uFlags = NIF_ICON | NIF_TIP;
+    nid.hIcon = hicon;
+    let tip_str = if !enabled {
+        "Layo (Пауза)".to_string()
+    } else if fixed_count > 0 {
+        format!("Layo · исправлено: {}", fixed_count)
+    } else {
+        "Layo · активен".to_string()
+    };
+    let tip: Vec<u16> = tip_str.encode_utf16().collect();
+    let copy_len = tip.len().min(nid.szTip.len() - 1);
+    nid.szTip[..copy_len].copy_from_slice(&tip[..copy_len]);
+    Shell_NotifyIconW(NIM_MODIFY, &nid);
 }
 
 unsafe fn add_tray_icon(hwnd: HWND, hicon: HICON, tooltip: &str) {
@@ -302,6 +338,16 @@ unsafe extern "system" fn tray_wnd_proc(
     }
 
     match msg {
+        WM_TRAY_UPDATE => {
+            let enabled = wparam != 0;
+            let fixed_count = lparam as u32;
+            TRAY_UPDATE_FN.with(|u| {
+                if let Some(f) = u.borrow().as_ref() {
+                    f(enabled, fixed_count);
+                }
+            });
+            0
+        }
         WM_TRAY_ICON => {
             let ev = lparam as u32;
             if ev == WM_LBUTTONUP || ev == WM_LBUTTONDBLCLK {

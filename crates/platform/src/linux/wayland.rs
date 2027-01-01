@@ -654,8 +654,9 @@ pub fn run_wayland_daemon() -> Result<(), String> {
 
                 let action = match ev.code {
                     KEY_BACKSPACE => engine.process_event(InputEvent::Backspace),
-                    KEY_LEFT | KEY_RIGHT | KEY_UP | KEY_DOWN | KEY_HOME | KEY_END | KEY_PAGEUP | KEY_PAGEDOWN => {
-                        engine.process_event(InputEvent::CursorNavigated)
+                    KEY_LEFT | KEY_RIGHT => engine.process_event(InputEvent::CursorNavigated),
+                    KEY_UP | KEY_DOWN | KEY_HOME | KEY_END | KEY_PAGEUP | KEY_PAGEDOWN => {
+                        engine.process_event(InputEvent::MouseClicked)
                     }
                     KEY_DELETE => engine.process_event(InputEvent::ResetContext),
                     KEY_SPACE | KEY_ENTER | KEY_TAB => {

@@ -134,15 +134,77 @@ pub fn strip_surrounding_quotes(s: &str) -> (&str, &str, &str) {
     ("", s, "")
 }
 
+/// Strip normal trailing prose punctuation (single `,` `:` `;`, closing quotes/parens `)` `"` `»`,
+/// or runs of `.` `!` `?` like `...`, `..`, `!!`, `?!`, `...)"`), while preserving mixed
+/// layout-letter punctuation combos like `k.,` (`люб`) or `k.,k.` (`люблю`).
+pub fn strip_trailing_prose_punctuation(s: &str) -> (&str, &str) {
+    let bytes = s.as_bytes();
+    let mut end = bytes.len();
+
+    // 1. Strip trailing closing brackets / quotes (`)` `"` `»` `”`)
+    while end > 0 {
+        let Some(ch) = s[..end].chars().next_back() else {
+            break;
+        };
+        if matches!(ch, ')' | '"' | '»' | '”') {
+            end -= ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+
+    // 2. Strip either a run of sentence terminators (`.`, `!`, `?` — e.g. `...`, `..`, `!!`, `?!`)
+    //    OR a single trailing `,`, `:`, `;` (NOT mixed combos like `.,` which can be RU `юб` in `люб`!).
+    if end > 0 {
+        let last = s[..end].chars().next_back().unwrap();
+        if matches!(last, '.' | '!' | '?') {
+            while end > 0 {
+                let ch = s[..end].chars().next_back().unwrap();
+                if matches!(ch, '.' | '!' | '?') {
+                    end -= ch.len_utf8();
+                } else {
+                    break;
+                }
+            }
+        } else if matches!(last, ',' | ':' | ';') {
+            // Only treat as single trailing prose punctuation if NOT preceded by another layout-punct key (`.,`, `;,`)
+            let prev_end = end - last.len_utf8();
+            let prev_is_layout_punct = prev_end > 0
+                && matches!(
+                    s[..prev_end].chars().next_back().unwrap(),
+                    ',' | '.' | ';' | ':' | '[' | ']' | '\'' | '`'
+                );
+            if !prev_is_layout_punct {
+                end = prev_end;
+            }
+        }
+    }
+
+    // 3. Strip closing brackets / quotes that sit right before `,`/`.` (e.g. `привет),`, `слово."`, `привет).`)
+    while end > 0 {
+        let Some(ch) = s[..end].chars().next_back() else {
+            break;
+        };
+        if matches!(ch, ')' | '"' | '»' | '”') {
+            end -= ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+
+    (&s[..end], &s[end..])
+}
+
 /// Returns true if `s` contains ASCII punctuation (like `; , . [ ] ` ~`) *glued inside* alphabetic
-/// characters (e.g., `k.,k.`, `d[jl`, `f[r`, `dc\``), which is a strong signal of wrong layout.
-/// Excludes valid contractions (`don't`, `c'est`) and surrounding quotes (`"hello"`).
+/// characters (e.g., `k.,k.`, `d[jl`, `f[r`, `dc\``, `nj;t`, `'nj`, `k.,`), which is a strong signal
+/// of wrong layout. Excludes valid contractions (`don't`, `c'est`), surrounding quotes (`"hello"`),
+/// and trailing prose punctuation (`пишешь...`, `ок...`, `привет!!`, `что?!`, `world"`, `привет),`).
 pub fn has_embedded_layout_punctuation(s: &str) -> bool {
     let (_, inner, _) = strip_surrounding_quotes(s);
-    if inner.chars().count() < 2 || is_valid_apostrophe_contraction(inner) {
+    let (core, _) = strip_trailing_prose_punctuation(inner);
+    if core.chars().count() < 2 || is_valid_apostrophe_contraction(core) {
         return false;
     }
-    let chars: Vec<char> = inner.chars().collect();
     let is_layout_punct = |c: char| {
         matches!(
             c,
@@ -152,25 +214,20 @@ pub fn has_embedded_layout_punctuation(s: &str) -> bool {
 
     let mut has_alpha = false;
     let mut has_punct = false;
-    for (i, &c) in chars.iter().enumerate() {
+    for c in core.chars() {
         if c.is_alphabetic() {
             has_alpha = true;
         } else if is_layout_punct(c) {
-            // Only treat a single trailing sentence punctuation mark as potentially normal sentence punctuation
-            let is_single_trailing_sentence_punct =
-                i == chars.len() - 1 && matches!(c, ',' | '.' | ';' | ':' | '!' | '?');
-            if !is_single_trailing_sentence_punct {
-                has_punct = true;
-            }
+            has_punct = true;
         }
     }
     has_alpha && has_punct
 }
 
-/// Split off trailing standard sentence punctuation (`!`, `?`, `.`, `,`, `:`, `;`, `)`, `"`) if present.
+/// Split off trailing standard sentence punctuation (`!`, `?`, `.`, `,`, `:`, `;`, `)`, `"`, `»`) if present.
 pub fn strip_trailing_punctuation(s: &str) -> (&str, &str) {
     let trimmed = s.trim_end_matches(|c: char| {
-        matches!(c, '!' | '?' | '.' | ',' | ':' | ';' | ')' | '"' | '\'')
+        matches!(c, '!' | '?' | '.' | ',' | ':' | ';' | ')' | '"' | '\'' | '»' | '”')
     });
     let suffix = &s[trimmed.len()..];
     (trimmed, suffix)

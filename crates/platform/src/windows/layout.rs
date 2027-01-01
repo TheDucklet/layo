@@ -2,12 +2,14 @@
 //! Supports ISO scan code `0x56` and dead-key detection (`ToUnicodeEx == -1`).
 
 use layo_core::keymap::{script_for_lang, LayoutId, LayoutMap, LayoutTable};
+use windows_sys::Win32::Foundation::{HWND, LPARAM};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyboardLayout, GetKeyboardLayoutList, MapVirtualKeyExW, ToUnicodeEx, HKL,
     MAPVK_VSC_TO_VK_EX, VK_CONTROL, VK_MENU, VK_SHIFT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId, GUITHREADINFO,
+    EnumChildWindows, GetClassNameW, GetForegroundWindow, GetGUIThreadInfo,
+    GetWindowThreadProcessId, GUITHREADINFO,
 };
 
 /// Query all currently installed Windows keyboard layouts and build a complete `LayoutTable`.
@@ -75,22 +77,68 @@ unsafe fn probe_key(vk: u32, sc: u32, shift: bool, altgr: bool, hkl: HKL) -> (St
     (String::new(), false)
 }
 
-/// Query the active keyboard layout (`HKL`) of the foreground window's focused thread.
-pub fn foreground_layout() -> LayoutId {
+/// Resolve `(top_hwnd, input_hwnd, input_thread_id)` for the active foreground window,
+/// properly diving into `GUITHREADINFO.hwndFocus` and UWP `ApplicationFrameWindow` -> `CoreWindow`!
+pub fn foreground_input_target() -> (HWND, HWND, u32) {
     unsafe {
         let hwnd = GetForegroundWindow();
         if hwnd.is_null() {
-            return GetKeyboardLayout(0) as usize as LayoutId;
+            return (core::ptr::null_mut(), core::ptr::null_mut(), 0);
         }
         let mut pid = 0u32;
         let tid = GetWindowThreadProcessId(hwnd, &mut pid);
         let mut gti: GUITHREADINFO = core::mem::zeroed();
         gti.cbSize = core::mem::size_of::<GUITHREADINFO>() as u32;
-        let target_tid = if GetGUIThreadInfo(tid, &mut gti) != 0 && !gti.hwndFocus.is_null() {
-            GetWindowThreadProcessId(gti.hwndFocus, &mut pid)
-        } else {
-            tid
-        };
+        if GetGUIThreadInfo(tid, &mut gti) != 0 && !gti.hwndFocus.is_null() {
+            let mut fpid = 0u32;
+            let ftid = GetWindowThreadProcessId(gti.hwndFocus, &mut fpid);
+            if ftid != 0 {
+                return (hwnd, gti.hwndFocus, ftid);
+            }
+        }
+
+        // UWP apps (`ApplicationFrameWindow`) host their real input thread inside a child `Windows.UI.Core.CoreWindow`
+        let mut cls = [0u16; 64];
+        let clen = GetClassNameW(hwnd, cls.as_mut_ptr(), cls.len() as i32);
+        if clen > 0 {
+            let cname = String::from_utf16_lossy(&cls[..clen as usize]);
+            if cname == "ApplicationFrameWindow" {
+                struct CoreSearch {
+                    found_hwnd: HWND,
+                    found_tid: u32,
+                    frame_pid: u32,
+                }
+                unsafe extern "system" fn find_core_cb(child: HWND, lp: LPARAM) -> i32 {
+                    let st = &mut *(lp as *mut CoreSearch);
+                    let mut cpid = 0u32;
+                    let ctid = GetWindowThreadProcessId(child, &mut cpid);
+                    if cpid != 0 && cpid != st.frame_pid && ctid != 0 {
+                        st.found_hwnd = child;
+                        st.found_tid = ctid;
+                        return 0;
+                    }
+                    1
+                }
+                let mut search = CoreSearch {
+                    found_hwnd: core::ptr::null_mut(),
+                    found_tid: 0,
+                    frame_pid: pid,
+                };
+                EnumChildWindows(hwnd, Some(find_core_cb), &mut search as *mut _ as LPARAM);
+                if !search.found_hwnd.is_null() && search.found_tid != 0 {
+                    return (hwnd, search.found_hwnd, search.found_tid);
+                }
+            }
+        }
+
+        (hwnd, hwnd, tid)
+    }
+}
+
+/// Query the active keyboard layout (`HKL`) of the foreground window's real input thread.
+pub fn foreground_layout() -> LayoutId {
+    unsafe {
+        let (_, _, target_tid) = foreground_input_target();
         GetKeyboardLayout(target_tid) as usize as LayoutId
     }
 }

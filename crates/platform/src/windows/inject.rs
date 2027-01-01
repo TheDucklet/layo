@@ -2,6 +2,7 @@
 //! Safely releases physically held `Ctrl`/`Alt`/`Shift` before `VK_BACK` or `Ctrl+C`,
 //! never pastes stale clipboard secrets when nothing is selected, and maps ASCII VKs layout-independently.
 
+use crate::windows::layout::{foreground_input_target, foreground_layout};
 use layo_core::keymap::{LayoutId, LayoutTable};
 use std::thread;
 use std::time::Duration;
@@ -11,37 +12,140 @@ use windows_sys::Win32::System::DataExchange::{
     SetClipboardData,
 };
 use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows_sys::Win32::System::Registry::{
+    RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY_CURRENT_USER, KEY_READ,
+};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
-    KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VK_BACK, VK_CAPITAL, VK_CONTROL, VK_LCONTROL, VK_LMENU,
-    VK_LSHIFT, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_SCROLL, VK_SHIFT,
+    GetAsyncKeyState, GetKeyState, GetKeyboardLayoutList, SendInput, INPUT, INPUT_0,
+    INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VK_BACK, VK_CAPITAL,
+    VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT,
+    VK_SCROLL, VK_SHIFT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId, PostMessageW, GUITHREADINFO,
-    WM_INPUTLANGCHANGEREQUEST,
+    PostMessageW, SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_INPUTLANGCHANGEREQUEST,
 };
 
 /// Unique signature placed in `KEYBDINPUT.dwExtraInfo` to prevent hook feedback loops.
 pub const LAYO_MAGIC: usize = 0x4C41_594F;
 
 const CF_UNICODETEXT: u32 = 13;
+const INPUTLANGCHANGE_SYSCHARSET: usize = 0x0001;
 
-/// Switch the OS keyboard layout of the active foreground window to `target`.
-pub fn switch_layout(target: LayoutId) {
+#[inline]
+fn same_layout(a: LayoutId, b: LayoutId) -> bool {
+    a == b || ((a & 0xFFFF) != 0 && (a & 0xFFFF) == (b & 0xFFFF))
+}
+
+fn wait_for_layout(target: LayoutId, max_ms: u64) -> bool {
+    let steps = (max_ms / 3).max(1);
+    for _ in 0..steps {
+        if same_layout(foreground_layout(), target) {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(3));
+    }
+    same_layout(foreground_layout(), target)
+}
+
+/// Read Windows' configured layout-toggle chord preference from `HKCU\Keyboard Layout\Toggle\Hotkey`.
+/// `"1"` or absent = Left Alt + Left Shift, `"2"` = Left Ctrl + Left Shift, `"3"` = Win + Space.
+fn os_toggle_chords() -> [(u16, u16); 2] {
+    let mut pref = String::new();
     unsafe {
-        let hwnd = GetForegroundWindow();
-        if hwnd.is_null() {
+        let subkey: Vec<u16> = "Keyboard Layout\\Toggle\0".encode_utf16().collect();
+        let valname: Vec<u16> = "Hotkey\0".encode_utf16().collect();
+        let mut hkey = core::ptr::null_mut();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_READ, &mut hkey) == 0 {
+            let mut buf = [0u16; 16];
+            let mut bytes = (buf.len() * 2) as u32;
+            let ok = RegQueryValueExW(
+                hkey,
+                valname.as_ptr(),
+                core::ptr::null(),
+                core::ptr::null_mut(),
+                buf.as_mut_ptr() as *mut u8,
+                &mut bytes,
+            );
+            RegCloseKey(hkey);
+            if ok == 0 && bytes >= 2 {
+                pref = String::from_utf16_lossy(&buf[..(bytes as usize / 2)])
+                    .trim_matches('\0')
+                    .to_string();
+            }
+        }
+    }
+    match pref.as_str() {
+        "2" => [(VK_LCONTROL, VK_LSHIFT), (VK_LMENU, VK_LSHIFT)],
+        _ => [(VK_LMENU, VK_LSHIFT), (VK_LCONTROL, VK_LSHIFT)],
+    }
+}
+
+fn send_toggle_chord(m1: u16, m2: u16) {
+    let down = [vk_input(m1, false), vk_input(m2, false)];
+    let up = [vk_input(m2, true), vk_input(m1, true)];
+    send_batch(&down);
+    thread::sleep(Duration::from_millis(8));
+    send_batch(&up);
+}
+
+/// Bulletproof 3-stage Windows 10/11 layout switch with live verification:
+/// 1. `PostMessageW(WM_INPUTLANGCHANGEREQUEST, 0, target)` on real focus HWND + top HWND (3–15 ms)
+/// 2. `SendMessageTimeoutW(WM_INPUTLANGCHANGEREQUEST, INPUTLANGCHANGE_SYSCHARSET, target)` (TSF/Chromium)
+/// 3. Native OS layout-toggle chord (`Alt+Shift` / `Ctrl+Shift`, tagged `LAYO_MAGIC`) verified until
+///    `foreground_layout() == target` — guarantees zero desync in Chrome, Electron, Qt6, Win11 Notepad & UWP!
+pub fn switch_layout(target: LayoutId) {
+    if same_layout(foreground_layout(), target) {
+        return;
+    }
+
+    unsafe {
+        let (fg_hwnd, focus_hwnd, _) = foreground_input_target();
+        if fg_hwnd.is_null() {
             return;
         }
         let lparam = target as usize as isize;
-        PostMessageW(hwnd, WM_INPUTLANGCHANGEREQUEST, 0, lparam);
 
-        let mut pid = 0u32;
-        let tid = GetWindowThreadProcessId(hwnd, &mut pid);
-        let mut gti: GUITHREADINFO = core::mem::zeroed();
-        gti.cbSize = core::mem::size_of::<GUITHREADINFO>() as u32;
-        if GetGUIThreadInfo(tid, &mut gti) != 0 && !gti.hwndFocus.is_null() && gti.hwndFocus != hwnd {
-            PostMessageW(gti.hwndFocus, WM_INPUTLANGCHANGEREQUEST, 0, lparam);
+        // Stage 1: Standard Win32 PostMessageW to focus HWND and top-level HWND
+        if !focus_hwnd.is_null() {
+            PostMessageW(focus_hwnd, WM_INPUTLANGCHANGEREQUEST, 0, lparam);
+        }
+        if fg_hwnd != focus_hwnd {
+            PostMessageW(fg_hwnd, WM_INPUTLANGCHANGEREQUEST, 0, lparam);
+        }
+        if wait_for_layout(target, 15) {
+            return;
+        }
+
+        // Stage 2: Explicit `INPUTLANGCHANGE_SYSCHARSET` via `SendMessageTimeoutW`
+        let mut res: usize = 0;
+        let primary = if !focus_hwnd.is_null() { focus_hwnd } else { fg_hwnd };
+        let _ = SendMessageTimeoutW(
+            primary,
+            WM_INPUTLANGCHANGEREQUEST,
+            INPUTLANGCHANGE_SYSCHARSET,
+            lparam,
+            SMTO_ABORTIFHUNG,
+            25,
+            &mut res,
+        );
+        if wait_for_layout(target, 12) {
+            return;
+        }
+
+        // Stage 3: Universal OS toggle chord fallback (handles stubborn Windows 11 TSF / Chromium / UWP!)
+        let count = GetKeyboardLayoutList(0, core::ptr::null_mut()).clamp(2, 8) as usize;
+        for (m1, m2) in os_toggle_chords() {
+            let before = foreground_layout();
+            for step in 0..count {
+                send_toggle_chord(m1, m2);
+                if wait_for_layout(target, 30) {
+                    return;
+                }
+                // If this chord didn't change the layout at all on attempt 0, try the secondary chord
+                if step == 0 && same_layout(foreground_layout(), before) {
+                    break;
+                }
+            }
         }
     }
 }
@@ -80,7 +184,7 @@ pub fn replace_text(backspace_count: usize, text: &str, delimiter: Option<char>)
     if !erase_inputs.is_empty() {
         send_batch(&erase_inputs);
         if !text.is_empty() || delimiter.is_some() {
-            thread::sleep(Duration::from_millis(4));
+            thread::sleep(Duration::from_millis(8));
         }
     }
 

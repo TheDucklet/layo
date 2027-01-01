@@ -1,39 +1,53 @@
-//! Shared zero-dependency 44.1 kHz 16-bit PCM micro-chime synthesizer (~4 KB per chime).
-//! - Windows uses raw PCM (`synth_pcm`) directly with persistent low-latency `waveOutOpen` (< 5 ms!)
-//! - macOS (`AudioToolbox`) & Linux (`pw-play`/`paplay`/`aplay`) use standard WAV (`synth_wav`).
+//! Shared zero-dependency 48 kHz 16-bit stereo PCM micro-chime synthesizer.
+//! - Native 48 kHz stereo matches Windows WASAPI, macOS CoreAudio, and Linux PipeWire directly
+//!   (zero OS sample-rate conversion or mono upmix artifacts).
+//! - Soft, warm two-note marimba/glass chimes with raised-cosine click-free envelopes and a
+//!   35 ms pure-silence tail so audio endpoints drain smoothly without pops or cutoffs.
 
 use layo_core::engine::FeedbackKind;
-use std::f32::consts::TAU;
+use std::f32::consts::{PI, TAU};
 
-pub const SAMPLE_RATE: u32 = 44_100;
+pub const SAMPLE_RATE: u32 = 48_000;
+pub const CHANNELS: u16 = 2;
 
-/// Synthesize raw 44.1 kHz 16-bit mono signed PCM bytes (no header) for `kind`.
+/// Synthesize raw 48 kHz 16-bit stereo signed PCM bytes (no WAV header) for `kind`.
 pub fn synth_pcm(kind: FeedbackKind) -> Vec<u8> {
-    match kind {
-        // Crisp 44 ms rising soft water-drop harmonic (E5 -> B5) for layout switch
-        FeedbackKind::LayoutSwitch => build_two_tone_pcm(659.25, 987.77, 44, 0.28, 12.0),
-        // Soft 44 ms descending tone (G5 -> C5) for Undo (`Ctrl+Z` / `Cmd+Z`)
-        FeedbackKind::Undo => build_two_tone_pcm(783.99, 523.25, 44, 0.25, 13.0),
-        // Subtle 28 ms crisp wooden/glass micro-tick (A5 -> C6) for snippets / auto-cap / auto-ё / typos
-        FeedbackKind::Fix => build_two_tone_pcm(880.0, 1046.5, 28, 0.20, 8.5),
+    let mono = match kind {
+        // Warm, crisp rising two-note chime (D5 -> A5, 105 ms + 35 ms clean silence tail)
+        FeedbackKind::LayoutSwitch => build_two_note_mono(587.33, 880.00, 105, 35, 0.18),
+        // Gentle descending two-note chime (A5 -> D5, 105 ms + 35 ms clean silence tail)
+        FeedbackKind::Undo => build_two_note_mono(880.00, 587.33, 105, 35, 0.16),
+        // Subtle single soft tactile tap (G5, 65 ms + 35 ms clean silence tail)
+        FeedbackKind::Fix => build_single_tap_mono(783.99, 65, 35, 0.14),
+    };
+
+    // Interleave centered stereo (L, R) 16-bit little-endian PCM
+    let mut pcm = Vec::with_capacity(mono.len() * 4);
+    for s in mono {
+        let b = s.to_le_bytes();
+        pcm.extend_from_slice(&b);
+        pcm.extend_from_slice(&b);
     }
+    pcm
 }
 
-/// Synthesize a complete 44-byte RIFF PCM WAV buffer for `kind`.
+/// Synthesize a complete 44-byte RIFF PCM WAV buffer (48 kHz stereo 16-bit) for `kind`.
 pub fn synth_wav(kind: FeedbackKind) -> Vec<u8> {
     let pcm = synth_pcm(kind);
     let data_bytes = pcm.len() as u32;
+    let byte_rate = SAMPLE_RATE * (CHANNELS as u32) * 2;
+    let block_align = CHANNELS * 2;
     let mut wav = Vec::with_capacity(44 + pcm.len());
     wav.extend_from_slice(b"RIFF");
     wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
     wav.extend_from_slice(b"WAVE");
     wav.extend_from_slice(b"fmt ");
     wav.extend_from_slice(&16u32.to_le_bytes());
-    wav.extend_from_slice(&1u16.to_le_bytes());
-    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    wav.extend_from_slice(&CHANNELS.to_le_bytes());
     wav.extend_from_slice(&SAMPLE_RATE.to_le_bytes());
-    wav.extend_from_slice(&(SAMPLE_RATE * 2).to_le_bytes());
-    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&byte_rate.to_le_bytes());
+    wav.extend_from_slice(&block_align.to_le_bytes());
     wav.extend_from_slice(&16u16.to_le_bytes());
     wav.extend_from_slice(b"data");
     wav.extend_from_slice(&data_bytes.to_le_bytes());
@@ -41,49 +55,73 @@ pub fn synth_wav(kind: FeedbackKind) -> Vec<u8> {
     wav
 }
 
-fn build_two_tone_pcm(
-    f_start: f32,
-    f_end: f32,
-    duration_ms: u32,
+fn note_env(t: f32, dur_s: f32, attack_s: f32, decay_s: f32, release_s: f32) -> f32 {
+    if t < 0.0 || t >= dur_s {
+        return 0.0;
+    }
+    let attack = if t < attack_s {
+        0.5 - 0.5 * (PI * (t / attack_s)).cos()
+    } else {
+        1.0
+    };
+    let release = if t > dur_s - release_s {
+        let u = ((t - (dur_s - release_s)) / release_s).clamp(0.0, 1.0);
+        0.5 + 0.5 * (PI * u).cos()
+    } else {
+        1.0
+    };
+    attack * release * (-t / decay_s).exp()
+}
+
+fn build_two_note_mono(
+    f1: f32,
+    f2: f32,
+    active_ms: u32,
+    tail_silence_ms: u32,
     gain: f32,
-    decay_ms: f32,
-) -> Vec<u8> {
-    let total_samples = ((SAMPLE_RATE * duration_ms) / 1000) as usize;
-    let mut pcm = Vec::with_capacity(total_samples * 2);
+) -> Vec<i16> {
+    let active_samples = ((SAMPLE_RATE * active_ms) / 1000) as usize;
+    let tail_samples = ((SAMPLE_RATE * tail_silence_ms) / 1000) as usize;
+    let mut out = Vec::with_capacity(active_samples + tail_samples);
 
-    let attack_s = 0.0022f32; // 2.2 ms instant click-free attack
-    let release_s = 0.005f32;
-    let total_s = duration_ms as f32 / 1000.0;
-    let decay_s = decay_ms / 1000.0;
-    let mut phase1 = 0.0f32;
-    let mut phase2 = 0.0f32;
+    let n1_dur = 0.048f32;
+    let n2_start = 0.028f32;
+    let n2_dur = (active_ms as f32 / 1000.0) - n2_start;
 
-    for i in 0..total_samples {
+    for i in 0..active_samples {
         let t = i as f32 / SAMPLE_RATE as f32;
-        let progress = (t / total_s).clamp(0.0, 1.0);
-        let glide = progress * progress * (3.0 - 2.0 * progress);
-        let freq = f_start + (f_end - f_start) * glide;
 
-        phase1 += TAU * freq / SAMPLE_RATE as f32;
-        phase2 += TAU * (freq * 2.0) / SAMPLE_RATE as f32;
+        // Note 1: soft warm fundamental + subtle 2nd harmonic
+        let e1 = note_env(t, n1_dur, 0.004, 0.020, 0.012);
+        let s1 = ((TAU * f1 * t).sin() * 0.88 + (TAU * f1 * 2.0 * t).sin() * 0.12) * e1 * 0.72;
 
-        let attack = if t < attack_s {
-            0.5 - 0.5 * (core::f32::consts::PI * (t / attack_s)).cos()
-        } else {
-            1.0
-        };
-        let tail = if t > total_s - release_s {
-            let rem = ((total_s - t) / release_s).clamp(0.0, 1.0);
-            rem * rem
-        } else {
-            1.0
-        };
-        let env = attack * tail * (-t / decay_s).exp();
+        // Note 2: crisp warm reply note overlapping smoothly at 28 ms
+        let t2 = t - n2_start;
+        let e2 = note_env(t2, n2_dur, 0.004, 0.028, 0.016);
+        let s2 = ((TAU * f2 * t2).sin() * 0.90 + (TAU * f2 * 2.0 * t2).sin() * 0.10) * e2;
 
-        let sample_f = (phase1.sin() * 0.84 + phase2.sin() * 0.16) * env * gain;
-        let sample_i16 = (sample_f.clamp(-1.0, 1.0) * 32_767.0) as i16;
-        pcm.extend_from_slice(&sample_i16.to_le_bytes());
+        let sample = ((s1 + s2) * gain).clamp(-0.98, 0.98);
+        out.push((sample * 32_767.0) as i16);
     }
 
-    pcm
+    out.resize(active_samples + tail_samples, 0);
+    out
+}
+
+fn build_single_tap_mono(freq: f32, active_ms: u32, tail_silence_ms: u32, gain: f32) -> Vec<i16> {
+    let active_samples = ((SAMPLE_RATE * active_ms) / 1000) as usize;
+    let tail_samples = ((SAMPLE_RATE * tail_silence_ms) / 1000) as usize;
+    let mut out = Vec::with_capacity(active_samples + tail_samples);
+    let dur_s = active_ms as f32 / 1000.0;
+
+    for i in 0..active_samples {
+        let t = i as f32 / SAMPLE_RATE as f32;
+        let env = note_env(t, dur_s, 0.0035, 0.017, 0.014);
+        let sig = (TAU * freq * t).sin() * 0.90 + (TAU * freq * 2.0 * t).sin() * 0.10;
+        let sample = (sig * env * gain).clamp(-0.98, 0.98);
+        out.push((sample * 32_767.0) as i16);
+    }
+
+    out.resize(active_samples + tail_samples, 0);
+    out
 }

@@ -113,7 +113,8 @@ pub fn detect_wrong_layout(
         return DetectionResult::KeepCurrent;
     }
 
-    // Protect quoted valid words (`"hello"`, `'hello'`, `"привет"`) immediately!
+    // Protect quoted valid words (`"hello"`, `'hello'`, `"привет"`, AND unmatched opening `"hello`
+    // at the start of a multi-word quote like `"hello world"`!).
     if !lead_q.is_empty() || !trail_q.is_empty() {
         let (unq_body, _) = filter::strip_trailing_punctuation(unquoted);
         if unq_body.chars().count() >= 2 {
@@ -122,11 +123,30 @@ pub fn detect_wrong_layout(
                 return DetectionResult::KeepCurrent;
             }
         }
+    } else if let Some(after_quote) = cur_raw.strip_prefix('"') {
+        let (q_body, _) = filter::strip_trailing_prose_punctuation(after_quote);
+        if q_body.chars().count() >= 2 {
+            let q_eval = eval_candidate(q_body, cur_map, models);
+            if q_eval.is_short_word_hit || (q_eval.unseen_trigrams == 0 && q_eval.score > 10.0) {
+                return DetectionResult::KeepCurrent;
+            }
+        }
     }
 
     let (cur_stripped, cur_suffix) = filter::strip_trailing_punctuation(&cur_raw);
     let cur_has_embedded_punct = filter::has_embedded_layout_punctuation(&cur_raw);
     let cur_eval = eval_in_layout(&cur_raw, cur_stripped, cur_map, models, cur_has_embedded_punct);
+
+    // Multi-char prose suffix (e.g. `пишешь...`, `ок...`, `привет!!`, `что?!`, `сказал."`)
+    // can NEVER be a single Russian letter key (`ю`/`б`/`ж`), so protect valid current-language words immediately!
+    let cur_has_multi_prose_suffix = cur_suffix.chars().count() >= 2
+        && !cur_has_embedded_punct
+        && filter::strip_trailing_prose_punctuation(&cur_raw).1.chars().count() >= 2;
+    if cur_has_multi_prose_suffix
+        && (cur_eval.is_short_word_hit || (cur_eval.unseen_trigrams == 0 && cur_eval.score >= 8.0))
+    {
+        return DetectionResult::KeepCurrent;
+    }
 
     // If the current word is already a confirmed short word in the current language (e.g. `тут`, `как`, `the`, `not`)
     // and has no embedded layout punctuation, NEVER switch it away — UNLESS a trailing punctuation mark
@@ -481,13 +501,27 @@ fn detect_wrong_layout_url(
         return None;
     }
 
-    // Extra anti-false-positive guard: if the raw input had NO literal `.`, `:`, or `/`
-    // (i.e. all dots came from a letter key like RU `ю`), never convert a real valid native word!
+    // Extra anti-false-positive guards:
+    // 1. If raw input had NO literal `.`, `:`, or `/` (dots came from a letter key like RU `ю`), never break valid native words.
+    // 2. If raw input had a single `.` between two valid native words (missing space after period, e.g. `привет.ем`), never turn it into a URL!
     let cur_has_url_punct = cur_raw.contains('.') || cur_raw.contains(':') || cur_raw.contains('/');
     if !cur_has_url_punct {
         let cur_eval = eval_candidate(cur_raw, cur_map, models);
         if cur_eval.is_short_word_hit || (cur_eval.unseen_trigrams == 0 && cur_eval.score > 8.0) {
             return None;
+        }
+    } else if !cur_raw.contains(':') && !cur_raw.contains('/') {
+        let parts: Vec<&str> = cur_raw.split('.').collect();
+        if parts.len() == 2 && !parts[0].is_empty() && !parts[1].is_empty() {
+            if let Some(m) = models.get(&cur_map.lang_code) {
+                let p0 = parts[0].to_lowercase();
+                let p1 = parts[1].to_lowercase();
+                let p0_valid = m.has_dict_word(&p0) && p0.chars().count() >= 4;
+                let p1_valid = m.has_short_word(&p1) || m.evaluate_word(&p1).unseen_trigrams == 0;
+                if p0_valid && p1_valid {
+                    return None;
+                }
+            }
         }
     }
 

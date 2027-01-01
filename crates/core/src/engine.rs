@@ -296,13 +296,13 @@ impl<'a> Engine<'a> {
                 self.repeat_streak = 0;
                 self.last_was_word_space = false;
                 if self.buffer.pop().is_none() {
-                    // User backspaced past the start of the current word (back into the previous word!)
-                    // Never auto-switch whatever ending they type next until Space/Enter!
                     self.pending_prev_word = None;
                     self.line_words.clear();
                     self.armed_punct_awaiting_space = false;
                     self.expect_sentence_cap = false;
-                    self.suppress_until_delimiter = true;
+                    // Protect real word-ending edits (`ин`, `ше`, `ру`, `цу`, `мма`, `ость`, `ing`, `ed`)
+                    // via smart suffix guard, WITHOUT hard-blocking full wrong-layout words (`ghbdtn`, `руддщ`)
+                    // when the user erased text with Backspace to type a fresh word!
                     self.cursor_may_be_mid_word = true;
                 }
                 EngineAction::None
@@ -359,12 +359,12 @@ impl<'a> Engine<'a> {
                 }
 
                 // WASD / held-key repeat protection: 3+ identical WASD/letter repeats -> game hold, ignore!
-                // Never wipe on ellipsis `...` (scancode 0x34/0x35) or `www` (`0x11` = `w`/`ц`)!
-                let is_allowed_triple =
-                    (matches!(key.scancode, 0x34 | 0x35) && !key.shift) || key.scancode == 0x11;
-                if !is_allowed_triple && key.scancode == self.last_scancode {
+                // Never wipe on ellipsis `...` (scancode 0x34/0x35) or `www` (`0x11` up to 3 chars, wipe at 4+ `wwww`)!
+                let is_dot_key = matches!(key.scancode, 0x34 | 0x35) && !key.shift;
+                let max_repeat = if key.scancode == 0x11 { 4 } else { 3 };
+                if !is_dot_key && key.scancode == self.last_scancode {
                     self.repeat_streak = self.repeat_streak.saturating_add(1);
-                    if self.repeat_streak >= 3 {
+                    if self.repeat_streak >= max_repeat {
                         self.buffer.clear();
                         self.pending_prev_word = None;
                         self.suppress_until_delimiter = true;
@@ -373,6 +373,14 @@ impl<'a> Engine<'a> {
                 } else {
                     self.last_scancode = key.scancode;
                     self.repeat_streak = 1;
+                }
+
+                // If OS layout changed mid-word (e.g. manual Alt+Shift mid-buffer or async layout switch),
+                // reset the active word buffer cleanly so keys from two layouts never mix!
+                if !self.buffer.is_empty() && self.last_word_layout != Some(current_layout) {
+                    self.buffer.clear();
+                    self.pending_prev_word = None;
+                    self.repeat_streak = 0;
                 }
 
                 if self.buffer.is_empty() {
@@ -700,22 +708,23 @@ impl<'a> Engine<'a> {
             return EngineAction::None;
         }
 
-        // Mid-word click suffix guard: if user just clicked somewhere with the mouse,
-        // NEVER switch short tails (<= 4 chars like `ин`, `ая`, `ов`, `ть`, `мма`, `ing`, `ed`)
-        // or fragments whose inner/ending trigrams are valid in the current language (`ость`, `tion`)!
-        // Exception: NEVER block wrong-layout URLs/domains typed right after clicking the address bar (e.g. `е.ьу` -> `t.me`).
-        let looks_like_url_after_click =
-            orig_text.contains('.') || orig_text.contains(':') || orig_text.contains('/');
-        let skip_layout_switch_for_suffix = if may_be_mid_word && !looks_like_url_after_click {
-            let char_len = orig_text.chars().count();
-            if char_len <= 4 {
-                true
-            } else {
-                self.models
-                    .get(&cur_map.lang_code)
-                    .map(|m| m.looks_like_valid_suffix(&orig_text))
-                    .unwrap_or(false)
-            }
+        // Mid-word click suffix guard: if user clicked with the mouse (could be an empty chat box
+        // OR the end of an existing word), protect ONLY tokens that actually look like a valid
+        // suffix in the current language (0 unseen internal/ending trigrams, no embedded layout punct),
+        // so first words typed in the wrong layout (`rfr`, `xnj`, `yflj`, `nj;t`, `gbitim`, `руддщ`,
+        // `еуые`, `црфе`, `ghbdtn`) ALWAYS switch immediately!
+        let looks_like_url_or_layout_punct = orig_text.contains('.')
+            || orig_text.contains(',')
+            || orig_text.contains(';')
+            || orig_text.contains(':')
+            || orig_text.contains('/')
+            || filter::has_embedded_layout_punctuation(&orig_text);
+        let skip_layout_switch_for_suffix = if may_be_mid_word && !looks_like_url_or_layout_punct {
+            let (suffix_core, _) = filter::strip_trailing_prose_punctuation(&orig_text);
+            self.models
+                .get(&cur_map.lang_code)
+                .map(|m| m.looks_like_valid_suffix(suffix_core))
+                .unwrap_or(false)
         } else {
             false
         };
@@ -770,37 +779,47 @@ impl<'a> Engine<'a> {
                         ch
                     };
 
-                    // Retroactive 1-letter / short-word merge (`z ghbdtn` -> `я привет`)
+                    // Retroactive 1-3 char first-word merge (`z ghbdtn` -> `я привет`, `lf ghbdtn` -> `да привет`,
+                    // `ns rfr` -> `ты как`, `ult ns` -> `где ты`), NEVER touching real standalone cur-lang words (`ok`, `hi`)!
                     let mut merged_prev = false;
                     if let Some(pw) = prev_word {
-                        if pw.layout_id == current_layout && pw.keys.len() <= 2 {
-                            if let Some(alt_map) = self.layouts.by_id(target_layout) {
-                                let prev_alt = alt_map.map_sequence(&pw.keys);
-                                let prev_alt_lower = prev_alt.to_lowercase();
-                                let prev_is_valid_in_alt = self
+                        if pw.layout_id == current_layout && pw.keys.len() <= 3 {
+                            let pw_cur_lower = pw.text_in_cur.to_lowercase();
+                            let prev_is_real_cur_word = pw.keys.len() >= 2
+                                && self
                                     .models
-                                    .get(&target_lang)
-                                    .map(|m| {
-                                        let cc = prev_alt_lower.chars().count();
-                                        if cc == 1 {
-                                            prev_alt_lower
-                                                .chars()
-                                                .next()
-                                                .map(|c| m.has_single_char_word(c))
-                                                .unwrap_or(false)
-                                        } else if cc == 2 {
-                                            m.has_short_word(&prev_alt_lower)
-                                        } else {
-                                            false
-                                        }
-                                    })
+                                    .get(&cur_map.lang_code)
+                                    .map(|m| m.has_short_word(&pw_cur_lower))
                                     .unwrap_or(false);
+                            if !prev_is_real_cur_word {
+                                if let Some(alt_map) = self.layouts.by_id(target_layout) {
+                                    let prev_alt = alt_map.map_sequence(&pw.keys);
+                                    let prev_alt_lower = prev_alt.to_lowercase();
+                                    let prev_is_valid_in_alt = self
+                                        .models
+                                        .get(&target_lang)
+                                        .map(|m| {
+                                            let cc = prev_alt_lower.chars().count();
+                                            if cc == 1 {
+                                                prev_alt_lower
+                                                    .chars()
+                                                    .next()
+                                                    .map(|c| m.has_single_char_word(c))
+                                                    .unwrap_or(false)
+                                            } else if cc <= 3 {
+                                                m.has_short_word(&prev_alt_lower)
+                                            } else {
+                                                false
+                                            }
+                                        })
+                                        .unwrap_or(false);
 
-                                if prev_is_valid_in_alt {
-                                    total_bs = pw.bs_len + 1 + bs_count;
-                                    full_orig = format!("{} {}", pw.text_in_cur, orig_text);
-                                    full_replacement = format!("{} {}", prev_alt, full_replacement);
-                                    merged_prev = true;
+                                    if prev_is_valid_in_alt {
+                                        total_bs = pw.bs_len + 1 + bs_count;
+                                        full_orig = format!("{} {}", pw.text_in_cur, orig_text);
+                                        full_replacement = format!("{} {}", prev_alt, full_replacement);
+                                        merged_prev = true;
+                                    }
                                 }
                             }
                         }

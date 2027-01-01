@@ -17,7 +17,7 @@ use crate::windows::inject::{
 use crate::windows::ipc::{create_reload_event, poll_reload_event, SingleInstanceGuard};
 use crate::windows::layout::{foreground_layout, query_installed_layouts};
 use crate::windows::osd::OsdController;
-use crate::windows::sound::{init_audio, play_feedback};
+use crate::windows::sound::{init_audio, play_feedback, wake_audio};
 use crate::windows::tray::{
     set_autostart, spawn_settings_window, TrayIcon, TrayMenuState, CMD_MODE_AUTO, CMD_MODE_MANUAL,
     CMD_MODE_NOTIFY, CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_ENABLED,
@@ -31,11 +31,12 @@ use layo_core::rules::SwitchMode;
 use layo_core::snippets::{expand_clipboard_placeholder, needs_clipboard_placeholder};
 use std::cell::RefCell;
 use std::sync::mpsc::{self, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows_sys::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
@@ -47,9 +48,9 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageW, SetWindowsHookExW,
-    TranslateMessage, UnhookWindowsHookEx, HHOOK, KBDLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL,
-    WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_RBUTTONDOWN,
-    WM_SYSKEYDOWN,
+    TranslateMessage, UnhookWindowsHookEx, EVENT_SYSTEM_FOREGROUND, HHOOK, KBDLLHOOKSTRUCT, MSG,
+    WH_KEYBOARD_LL, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
+    WM_MBUTTONDOWN, WM_RBUTTONDOWN, WM_SYSKEYDOWN,
 };
 
 struct VisualCfg {
@@ -97,27 +98,17 @@ enum WorkerJob {
         visual: VisualCfg,
     },
     SyncScrollLed(bool),
-    UpdateLayouts(Arc<LayoutTable>),
+    RefreshContext(usize),
+    RefreshLayouts,
+    SaveConfig(Config),
 }
 
-struct CachedContext {
-    hwnd: HWND,
-    checked_at_ms: u64,
+#[derive(Default, Clone)]
+struct SharedWindowCtx {
+    hwnd: usize,
     process_name: String,
     is_password: bool,
     is_fullscreen_game: bool,
-}
-
-impl Default for CachedContext {
-    fn default() -> Self {
-        Self {
-            hwnd: core::ptr::null_mut(),
-            checked_at_ms: 0,
-            process_name: String::new(),
-            is_password: false,
-            is_fullscreen_game: false,
-        }
-    }
 }
 
 struct HookState {
@@ -125,7 +116,10 @@ struct HookState {
     worker_tx: Sender<WorkerJob>,
     reload_event: HANDLE,
     tray: Option<TrayIcon>,
-    ctx_cache: CachedContext,
+    shared_ctx: Arc<Mutex<SharedWindowCtx>>,
+    pending_layouts: Arc<Mutex<Option<LayoutTable>>>,
+    last_hwnd: usize,
+    last_ctx_req_ms: u64,
     last_unknown_hkl: u64,
     last_layout_refresh_ms: u64,
     last_led_layout: u64,
@@ -259,6 +253,10 @@ pub fn run_daemon(headless: bool) -> Result<(), String> {
     }
 
     let osd = OsdController::spawn();
+    let shared_ctx = Arc::new(Mutex::new(SharedWindowCtx::default()));
+    let pending_layouts: Arc<Mutex<Option<LayoutTable>>> = Arc::new(Mutex::new(None));
+    let worker_ctx = shared_ctx.clone();
+    let worker_pending_layouts = pending_layouts.clone();
     let (worker_tx, worker_rx) = mpsc::channel::<WorkerJob>();
 
     thread::Builder::new()
@@ -267,8 +265,26 @@ pub fn run_daemon(headless: bool) -> Result<(), String> {
         .spawn(move || {
             for job in worker_rx {
                 match job {
-                    WorkerJob::UpdateLayouts(new_tbl) => {
-                        worker_layouts = new_tbl;
+                    WorkerJob::RefreshContext(req_hwnd) => {
+                        let (proc_name, full_lower) = active_process_info();
+                        let is_game = is_gaming_context(&proc_name, &full_lower);
+                        let is_pw = is_password_field();
+                        if let Ok(mut g) = worker_ctx.lock() {
+                            g.hwnd = req_hwnd;
+                            g.process_name = proc_name;
+                            g.is_fullscreen_game = is_game;
+                            g.is_password = is_pw;
+                        }
+                    }
+                    WorkerJob::RefreshLayouts => {
+                        let fresh = query_installed_layouts();
+                        worker_layouts = Arc::new(fresh.clone());
+                        if let Ok(mut g) = worker_pending_layouts.lock() {
+                            *g = Some(fresh);
+                        }
+                    }
+                    WorkerJob::SaveConfig(cfg) => {
+                        let _ = cfg.save_to_path(&Config::config_path());
                     }
                     WorkerJob::SyncScrollLed(want_on) => {
                         sync_scroll_lock_led(want_on);
@@ -285,8 +301,7 @@ pub fn run_daemon(headless: bool) -> Result<(), String> {
                         visual,
                         learned_ignore,
                     } => {
-                        // Fire instant < 5 ms audio & visual feedback IMMEDIATELY alongside layout switch
-                        // (NEVER wait behind the Backspace + SendInput sleep!)
+                        // 1. Fire instant audio & visual feedback immediately
                         if visual.sound_enabled {
                             play_feedback(feedback);
                         }
@@ -301,6 +316,18 @@ pub fn run_daemon(headless: bool) -> Result<(), String> {
                                 visual.duration_ms,
                             );
                         }
+                        if turn_off_caps {
+                            toggle_capslock();
+                        }
+                        // 2. Replace text via layout-independent Unicode SendInput FIRST (zero race with layout switch!)
+                        let final_text = if needs_clipboard_placeholder(&text) {
+                            let clip = read_clipboard_text_safe();
+                            expand_clipboard_placeholder(&text, clip.as_deref())
+                        } else {
+                            text
+                        };
+                        replace_text(backspace_count, &final_text, delimiter);
+                        // 3. Verified 3-stage layout switch (confirms foreground_layout() == target!)
                         if let Some(tl) = target_layout {
                             switch_layout(tl);
                             if visual.scroll_lock_led {
@@ -311,16 +338,6 @@ pub fn run_daemon(headless: bool) -> Result<(), String> {
                                 sync_scroll_lock_led(non_latin);
                             }
                         }
-                        if turn_off_caps {
-                            toggle_capslock();
-                        }
-                        let final_text = if needs_clipboard_placeholder(&text) {
-                            let clip = read_clipboard_text_safe();
-                            expand_clipboard_placeholder(&text, clip.as_deref())
-                        } else {
-                            text
-                        };
-                        replace_text(backspace_count, &final_text, delimiter);
                         if let Some(word) = learned_ignore {
                             let path = Config::ignore_path();
                             if let Some(parent) = path.parent() {
@@ -489,12 +506,17 @@ pub fn run_daemon(headless: bool) -> Result<(), String> {
     };
 
     STATE.with(|cell| {
+        let fg = unsafe { GetForegroundWindow() as usize };
+        let _ = worker_tx.send(WorkerJob::RefreshContext(fg));
         *cell.borrow_mut() = Some(HookState {
             engine,
             worker_tx,
             reload_event,
             tray,
-            ctx_cache: CachedContext::default(),
+            shared_ctx,
+            pending_layouts,
+            last_hwnd: fg,
+            last_ctx_req_ms: now_ms(),
             last_unknown_hkl: 0,
             last_layout_refresh_ms: 0,
             last_led_layout: 0,
@@ -516,6 +538,15 @@ pub fn run_daemon(headless: bool) -> Result<(), String> {
             return Err("Failed to install WH_KEYBOARD_LL hook".into());
         }
         let mouse_hook: HHOOK = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), hinst, 0);
+        let win_event_hook: HWINEVENTHOOK = SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_FOREGROUND,
+            core::ptr::null_mut(),
+            Some(foreground_event_proc),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT,
+        );
 
         let mut msg: MSG = core::mem::zeroed();
         while GetMessageW(&mut msg, core::ptr::null_mut(), 0, 0) > 0 {
@@ -523,6 +554,9 @@ pub fn run_daemon(headless: bool) -> Result<(), String> {
             DispatchMessageW(&msg);
         }
 
+        if !win_event_hook.is_null() {
+            UnhookWinEvent(win_event_hook);
+        }
         UnhookWindowsHookEx(kbd_hook);
         if !mouse_hook.is_null() {
             UnhookWindowsHookEx(mouse_hook);
@@ -536,23 +570,51 @@ pub fn run_daemon(headless: bool) -> Result<(), String> {
     Ok(())
 }
 
-unsafe fn cached_context(cache: &mut CachedContext, ts: u64) -> (String, bool, bool, bool) {
-    let hwnd = GetForegroundWindow();
-    let window_changed = !cache.hwnd.is_null() && hwnd != cache.hwnd;
-    if hwnd != cache.hwnd || ts.saturating_sub(cache.checked_at_ms) > 350 {
-        cache.hwnd = hwnd;
-        cache.checked_at_ms = ts;
-        let (proc_name, full_lower) = active_process_info();
-        cache.is_fullscreen_game = is_gaming_context(&proc_name, &full_lower);
-        cache.process_name = proc_name;
-        cache.is_password = is_password_field();
+/// Event-driven foreground window watcher (0% idle CPU, runs OUTSIDE `WH_KEYBOARD_LL`).
+unsafe extern "system" fn foreground_event_proc(
+    _hook: HWINEVENTHOOK,
+    _event: u32,
+    hwnd: HWND,
+    _id_object: i32,
+    _id_child: i32,
+    _id_event_thread: u32,
+    _dwms_event_time: u32,
+) {
+    STATE.with(|cell| {
+        if let Some(st) = cell.borrow_mut().as_mut() {
+            let h = hwnd as usize;
+            if h != 0 && h != st.last_hwnd {
+                st.last_hwnd = h;
+                st.last_ctx_req_ms = now_ms();
+                st.engine.process_event(InputEvent::ResetContext);
+                let _ = st.worker_tx.send(WorkerJob::RefreshContext(h));
+            }
+        }
+    });
+}
+
+/// Zero-blocking (~1 µs) foreground context lookup safe inside `WH_KEYBOARD_LL`.
+/// Never calls `SHQueryUserNotificationState`, `OpenProcess`, or `QueryFullProcessImageNameW`
+/// on the hook thread!
+unsafe fn fast_context(st: &mut HookState, ts: u64) -> (String, bool, bool, bool) {
+    let hwnd = GetForegroundWindow() as usize;
+    let window_changed = st.last_hwnd != 0 && hwnd != 0 && hwnd != st.last_hwnd;
+    if window_changed || ts.saturating_sub(st.last_ctx_req_ms) > 600 {
+        st.last_hwnd = hwnd;
+        st.last_ctx_req_ms = ts;
+        let _ = st.worker_tx.send(WorkerJob::RefreshContext(hwnd));
     }
-    (
-        cache.process_name.clone(),
-        cache.is_password,
-        cache.is_fullscreen_game,
-        window_changed,
-    )
+    if let Ok(g) = st.shared_ctx.try_lock() {
+        if g.hwnd == hwnd {
+            return (
+                g.process_name.clone(),
+                g.is_password,
+                g.is_fullscreen_game,
+                window_changed,
+            );
+        }
+    }
+    (String::new(), false, false, window_changed)
 }
 
 unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -561,7 +623,7 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
         if msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN {
             STATE.with(|cell| {
                 if let Some(st) = cell.borrow_mut().as_mut() {
-                    st.ctx_cache.checked_at_ms = 0;
+                    st.last_ctx_req_ms = 0;
                     st.shift_solo_armed = false;
                     st.last_shift_tap_ms = 0;
                     st.engine.process_event(InputEvent::MouseClicked);
@@ -592,7 +654,7 @@ fn dispatch_engine_action(
         } => {
             suppress_key = true;
             if let Some(ref t) = st.tray {
-                t.update_status(st.engine.config.enabled, st.engine.fixed_count);
+                t.post_update_status(st.engine.config.enabled, st.engine.fixed_count);
             }
             let _ = st.worker_tx.send(WorkerJob::Replace {
                 target_layout: Some(target_layout),
@@ -616,7 +678,7 @@ fn dispatch_engine_action(
         } => {
             suppress_key = true;
             if let Some(ref t) = st.tray {
-                t.update_status(st.engine.config.enabled, st.engine.fixed_count);
+                t.post_update_status(st.engine.config.enabled, st.engine.fixed_count);
             }
             let _ = st.worker_tx.send(WorkerJob::Replace {
                 target_layout: None,
@@ -712,7 +774,7 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
                             let ts = now_ms();
                             if ts.saturating_sub(st.last_shift_tap_ms) <= 320 {
                                 st.last_shift_tap_ms = 0;
-                                let (_, is_pw, is_game, _) = cached_context(&mut st.ctx_cache, ts);
+                                let (_, is_pw, is_game, _) = fast_context(st, ts);
                                 if !(st.engine.config.pause_in_passwords && is_pw)
                                     && !(st.engine.config.pause_in_games && is_game)
                                 {
@@ -801,6 +863,11 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
         // Any non-Shift key cancels a solo Shift tap
         st.shift_solo_armed = false;
 
+        // Pre-warm audio stream on first keystroke after idle (1 ns atomic check when already hot)
+        if st.engine.config.enabled && st.engine.config.sound_enabled {
+            wake_audio();
+        }
+
         if poll_reload_event(st.reload_event) {
             sync_config_from_disk(st);
         }
@@ -811,9 +878,9 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
         if !win_down && matches_hotkey(&st.engine.config.hotkey_pause, vk, eff_ctrl, eff_alt, shift_down) {
             st.engine.config.enabled = !st.engine.config.enabled;
             if let Some(ref t) = st.tray {
-                t.update_status(st.engine.config.enabled, st.engine.fixed_count);
+                t.post_update_status(st.engine.config.enabled, st.engine.fixed_count);
             }
-            let _ = st.engine.config.save_to_path(&Config::config_path());
+            let _ = st.worker_tx.send(WorkerJob::SaveConfig(st.engine.config.clone()));
             suppress_key = true;
             return;
         }
@@ -837,7 +904,7 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
             {
                 suppress_key = true;
                 if let Some(ref t) = st.tray {
-                    t.update_status(st.engine.config.enabled, st.engine.fixed_count);
+                    t.post_update_status(st.engine.config.enabled, st.engine.fixed_count);
                 }
                 let _ = st.worker_tx.send(WorkerJob::Replace {
                     target_layout: Some(target_layout),
@@ -901,26 +968,30 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
             }
         }
 
-        // Dynamic OS layout hot-reload when user adds a new language in Windows Settings
+        // Apply any asynchronously refreshed OS layouts (zero `ToUnicodeEx` inside hook!)
+        if let Ok(mut pending) = st.pending_layouts.try_lock() {
+            if let Some(fresh_layouts) = pending.take() {
+                let codes: Vec<&str> = fresh_layouts
+                    .layouts
+                    .iter()
+                    .map(|l| l.lang_code.as_str())
+                    .collect();
+                let fresh_models = registry_for_languages(&codes);
+                st.engine.update_layouts_and_models(fresh_layouts, fresh_models);
+            }
+        }
+
+        // Dynamic OS layout hot-reload when user adds a new language in Windows Settings (off-thread!)
         if st.engine.layouts.by_id(cur_layout).is_none()
             && (cur_layout != st.last_unknown_hkl || ts.saturating_sub(st.last_layout_refresh_ms) > 3000)
         {
             st.last_unknown_hkl = cur_layout;
             st.last_layout_refresh_ms = ts;
-            let fresh_layouts = query_installed_layouts();
-            let codes: Vec<&str> = fresh_layouts
-                .layouts
-                .iter()
-                .map(|l| l.lang_code.as_str())
-                .collect();
-            let fresh_models = registry_for_languages(&codes);
-            let arc_tbl = Arc::new(fresh_layouts.clone());
-            st.engine.update_layouts_and_models(fresh_layouts, fresh_models);
-            let _ = st.worker_tx.send(WorkerJob::UpdateLayouts(arc_tbl));
+            let _ = st.worker_tx.send(WorkerJob::RefreshLayouts);
         }
 
         let action = if is_convert_line_key {
-            let (_, is_pw, _, _) = cached_context(&mut st.ctx_cache, ts);
+            let (_, is_pw, _, _) = fast_context(st, ts);
             if !st.engine.config.enabled || (st.engine.config.pause_in_passwords && is_pw) {
                 EngineAction::None
             } else {
@@ -930,14 +1001,14 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
                 })
             }
         } else if is_convert_case_key {
-            let (_, is_pw, _, _) = cached_context(&mut st.ctx_cache, ts);
+            let (_, is_pw, _, _) = fast_context(st, ts);
             if !st.engine.config.enabled || (st.engine.config.pause_in_passwords && is_pw) {
                 EngineAction::None
             } else {
                 st.engine.process_event(InputEvent::ConvertCasePressed)
             }
         } else if is_convert_key {
-            let (_, is_pw, _, _) = cached_context(&mut st.ctx_cache, ts);
+            let (_, is_pw, _, _) = fast_context(st, ts);
             if !st.engine.config.enabled || (st.engine.config.pause_in_passwords && is_pw) {
                 EngineAction::None
             } else {
@@ -948,11 +1019,10 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
             }
         } else if vk == VK_BACK {
             st.engine.process_event(InputEvent::Backspace)
-        } else if matches!(
-            vk,
-            VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN | VK_HOME | VK_END | VK_PRIOR | VK_NEXT
-        ) {
+        } else if matches!(vk, VK_LEFT | VK_RIGHT) {
             st.engine.process_event(InputEvent::CursorNavigated)
+        } else if matches!(vk, VK_UP | VK_DOWN | VK_HOME | VK_END | VK_PRIOR | VK_NEXT) {
+            st.engine.process_event(InputEvent::MouseClicked)
         } else if vk == VK_DELETE {
             st.engine.process_event(InputEvent::ResetContext)
         } else if vk == VK_SPACE || vk == VK_RETURN || vk == VK_TAB {
@@ -961,12 +1031,12 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
                 VK_TAB => '\t',
                 _ => ' ',
             };
-            let (proc_name, is_pw, is_game, win_changed) = cached_context(&mut st.ctx_cache, ts);
+            let (proc_name, is_pw, is_game, win_changed) = fast_context(st, ts);
             if win_changed {
                 st.engine.process_event(InputEvent::ResetContext);
             }
             if vk == VK_TAB || vk == VK_RETURN {
-                st.ctx_cache.checked_at_ms = 0;
+                st.last_ctx_req_ms = 0;
             }
             st.engine.process_event(InputEvent::Delimiter {
                 ch: delim,
@@ -977,7 +1047,7 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
                 timestamp_ms: ts,
             })
         } else if !is_extended && (((0x02..=0x35).contains(&sc) && sc != 0x1D && sc != 0x2A) || sc == 0x56) {
-            let (proc_name, is_pw, is_game, win_changed) = cached_context(&mut st.ctx_cache, ts);
+            let (proc_name, is_pw, is_game, win_changed) = fast_context(st, ts);
             if win_changed {
                 st.engine.process_event(InputEvent::ResetContext);
             }
