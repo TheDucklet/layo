@@ -1006,14 +1006,15 @@ fn test_v040_urls_autocap_snippets_line_convert_and_section_reset() {
 
     // 4. Convert Whole Last Line (`Shift+Pause`) converts multiple words at once!
     engine.process_event(InputEvent::ResetContext);
-    // Simulate ManualOnly mode (e.g. VS Code) where user typed 3 EN-layout words then pressed Shift+Pause
+    // Simulate ManualOnly mode where user typed 3 EN-layout words then pressed Shift+Pause
+    engine.config.mode = layo_core::rules::SwitchMode::ManualOnly;
     for word in ["ghbdtn", "rfr", "ltkf"] {
         let en_map = engine.layouts.by_id(1).unwrap().clone();
         for opt_k in en_map.text_to_keys(word) {
             engine.process_event(InputEvent::KeyDown {
                 key: opt_k.unwrap(),
                 current_layout: 1,
-                process_name: "Code.exe".into(),
+                process_name: "Notepad.exe".into(),
                 is_password: false,
                 is_fullscreen_game: false,
                 timestamp_ms: 3000,
@@ -1022,12 +1023,13 @@ fn test_v040_urls_autocap_snippets_line_convert_and_section_reset() {
         engine.process_event(InputEvent::Delimiter {
             ch: ' ',
             current_layout: 1,
-            process_name: "Code.exe".into(),
+            process_name: "Notepad.exe".into(),
             is_password: false,
             is_fullscreen_game: false,
             timestamp_ms: 3050,
         });
     }
+    engine.config.mode = layo_core::rules::SwitchMode::AutoFix;
     match engine.process_event(InputEvent::ConvertLinePressed {
         current_layout: 1,
         timestamp_ms: 3100,
@@ -1174,4 +1176,150 @@ fn test_v050_auto_yo_dynamic_placeholders_click_url_snippet_and_backup() {
     assert!(restored_cfg.scroll_lock_led);
     assert_eq!(restored_cfg.snippets.len(), 2);
     assert_eq!(restored_ign, Some(ignores));
+}
+
+#[test]
+fn test_v060_acronyms_u_endings_prefix_snippets_double_space_two_caps_and_migration() {
+    use layo_core::config::{Snippet, SnippetMode};
+    use layo_core::rules::SwitchMode;
+
+    // 1. Acronym (`мирэа`, `фгбоу`, `мтуси`, `вшэ`, `итмо`) & Russian `-у` ending declensions
+    //    MUST NEVER be corrupted even with `typo_fix = true`!
+    let mut cfg = Config::default();
+    cfg.typo_fix = true;
+    let reg = registry_for_languages(&["en", "ru"]);
+    let table = LayoutTable::new(vec![build_en_layout(), build_ru_layout()]);
+    let mut engine = Engine::new(cfg, table.clone(), reg);
+
+    for safe_word in [
+        "мирэа", "МИРЭА", "фгбоу", "мтуси", "вшэ", "итмо", "мисис", "ранхигс", "абвгд",
+        "браузеру", "телеграму", "дискорду", "гитхабу", "вайбкодингу", "чату", "коду",
+        "сайту", "файлу", "тексту", "серверу", "клиенту", "компьютеру", "ноутбуку",
+        "клавиатуру", "раскладку", "программу", "машину", "работу", "футболу", "паролю",
+    ] {
+        engine.process_event(InputEvent::ResetContext);
+        assert_eq!(
+            type_word(&mut engine, safe_word, 2),
+            EngineAction::None,
+            "Valid acronym or `-у` inflected word `{}` was falsely altered!",
+            safe_word
+        );
+    }
+
+    // Real typos STILL work cleanly!
+    for (typo_w, expected) in [
+        ("поробовал", "попробовал"),
+        ("начаьт", "начать"),
+        ("првиет", "привет"),
+        ("приввет", "привет"),
+    ] {
+        engine.process_event(InputEvent::ResetContext);
+        match type_word(&mut engine, typo_w, 2) {
+            EngineAction::AutoReplace { replacement, .. } => assert_eq!(replacement, expected),
+            other => panic!("expected typo `{}` -> `{}`, got {:?}", typo_w, expected, other),
+        }
+    }
+
+    // 2. Dual-mode Snippets: Prefix mode (default!) vs Exact mode
+    let mut cfg_pref = Config::default();
+    assert_eq!(cfg_pref.snippet_mode, SnippetMode::Prefix);
+    cfg_pref.snippets.push(Snippet {
+        trigger: "фгб".into(),
+        expansion: "ФГБОУ ВО «РТУ МИРЭА»".into(),
+    });
+    cfg_pref.snippets.push(Snippet {
+        trigger: "вект".into(),
+        expansion: "ООО «Вектор Технологий»".into(),
+    });
+    let mut eng_pref = Engine::new(cfg_pref, table.clone(), registry_for_languages(&["en", "ru"]));
+    for typed_prefix in ["фгб", "фгбо", "фгбоу"] {
+        eng_pref.process_event(InputEvent::ResetContext);
+        match type_word(&mut eng_pref, typed_prefix, 2) {
+            EngineAction::AutoReplace { replacement, .. } => {
+                assert_eq!(replacement, "ФГБОУ ВО «РТУ МИРЭА»", "prefix `{}`", typed_prefix);
+            }
+            other => panic!("expected prefix match for `{}`, got {:?}", typed_prefix, other),
+        }
+    }
+    for typed_prefix in ["вект", "векто", "вектор"] {
+        eng_pref.process_event(InputEvent::ResetContext);
+        match type_word(&mut eng_pref, typed_prefix, 2) {
+            EngineAction::AutoReplace { replacement, .. } => {
+                assert_eq!(replacement, "ООО «Вектор Технологий»", "prefix `{}`", typed_prefix);
+            }
+            other => panic!("expected prefix match for `{}`, got {:?}", typed_prefix, other),
+        }
+    }
+
+    // Exact mode only expands on exact trigger, NOT longer words!
+    let mut cfg_ex = Config::default();
+    cfg_ex.snippet_mode = SnippetMode::Exact;
+    cfg_ex.snippets.push(Snippet {
+        trigger: "адр".into(),
+        expansion: "г. Москва, ул. Тверская, д. 1".into(),
+    });
+    let mut eng_ex = Engine::new(cfg_ex, table.clone(), registry_for_languages(&["en", "ru"]));
+    match type_word(&mut eng_ex, "адр", 2) {
+        EngineAction::AutoReplace { replacement, .. } => {
+            assert_eq!(replacement, "г. Москва, ул. Тверская, д. 1");
+        }
+        other => panic!("expected exact match for `адр`, got {:?}", other),
+    }
+    eng_ex.process_event(InputEvent::ResetContext);
+    assert_eq!(type_word(&mut eng_ex, "адрес", 2), EngineAction::None);
+
+    // 3. Collapse accidental double spaces between words, NEVER swallow line-start indentation!
+    let mut eng_sp = Engine::new(Config::default(), table.clone(), registry_for_languages(&["en", "ru"]));
+    // At start of line (indentation): multiple spaces are NEVER swallowed!
+    for _ in 0..4 {
+        assert_eq!(
+            eng_sp.process_event(InputEvent::Delimiter {
+                ch: ' ',
+                current_layout: 1,
+                process_name: "Code.exe".into(),
+                is_password: false,
+                is_fullscreen_game: false,
+                timestamp_ms: 1000,
+            }),
+            EngineAction::None
+        );
+    }
+    // After typing a word + Space, an accidental 2nd Space IS swallowed!
+    assert_eq!(type_word(&mut eng_sp, "привет", 2), EngineAction::None);
+    assert_eq!(
+        eng_sp.process_event(InputEvent::Delimiter {
+            ch: ' ',
+            current_layout: 2,
+            process_name: "Telegram.exe".into(),
+            is_password: false,
+            is_fullscreen_game: false,
+            timestamp_ms: 1100,
+        }),
+        EngineAction::SwallowKey
+    );
+
+    // 4. Two-Initial-Capitals fix (`ПРивет` -> `Привет`, `THanks` -> `Thanks`), immune to `МИРЭА` & `NASA`!
+    eng_sp.process_event(InputEvent::ResetContext);
+    match type_word(&mut eng_sp, "ПРивет", 2) {
+        EngineAction::AutoReplace { replacement, .. } => assert_eq!(replacement, "Привет"),
+        other => panic!("expected `ПРивет` -> `Привет`, got {:?}", other),
+    }
+    eng_sp.process_event(InputEvent::ResetContext);
+    match type_word(&mut eng_sp, "THanks", 1) {
+        EngineAction::AutoReplace { replacement, .. } => assert_eq!(replacement, "Thanks"),
+        other => panic!("expected `THanks` -> `Thanks`, got {:?}", other),
+    }
+    eng_sp.process_event(InputEvent::ResetContext);
+    assert_eq!(type_word(&mut eng_sp, "NASA", 1), EngineAction::None);
+
+    // 5. Legacy config migration (`config_version < 2`): flips Autostart ON, UI lang `ru`, and built-in apps to AutoFix!
+    let legacy_toml = "[general]\nstart_with_os = false\nui_lang = \"auto\"\n\n[app_rules]\n\"Code.exe\" = \"manual_only\"\n\"WindowsTerminal.exe\" = \"manual_only\"\n";
+    let migrated = Config::parse_toml(legacy_toml);
+    assert!(migrated.migrated);
+    assert!(migrated.start_with_os, "Legacy config must migrate Autostart to ON!");
+    assert_eq!(migrated.ui_lang, "ru");
+    assert!(
+        migrated.app_rules.iter().all(|r| r.mode == SwitchMode::AutoFix),
+        "Built-in apps must migrate to AutoFix!"
+    );
 }

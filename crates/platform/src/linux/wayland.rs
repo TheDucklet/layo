@@ -746,6 +746,10 @@ pub fn run_wayland_daemon() -> Result<(), String> {
                             play_feedback(FeedbackKind::LayoutSwitch);
                         }
                     }
+                    EngineAction::SwallowKey => {
+                        ignore_until_ms = now_ms() + 80;
+                        vkbd.tap_key(KEY_BACKSPACE);
+                    }
                     _ => {}
                 }
             }

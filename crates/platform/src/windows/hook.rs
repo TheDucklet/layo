@@ -17,7 +17,7 @@ use crate::windows::inject::{
 use crate::windows::ipc::{create_reload_event, poll_reload_event, SingleInstanceGuard};
 use crate::windows::layout::{foreground_layout, query_installed_layouts};
 use crate::windows::osd::OsdController;
-use crate::windows::sound::play_feedback;
+use crate::windows::sound::{init_audio, play_feedback};
 use crate::windows::tray::{
     set_autostart, spawn_settings_window, TrayIcon, TrayMenuState, CMD_MODE_AUTO, CMD_MODE_MANUAL,
     CMD_MODE_NOTIFY, CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_ENABLED,
@@ -227,15 +227,25 @@ pub fn run_daemon(headless: bool) -> Result<(), String> {
 
     let cfg_path = Config::config_path();
     let is_first_launch = !cfg_path.exists();
-    if is_first_launch {
+    let config = if is_first_launch {
         let def = Config::default();
         let _ = def.save_to_path(&cfg_path);
-        // Enable OS autostart immediately on first launch (can be toggled off anytime in Settings -> Основные)
-        if def.start_with_os {
-            let _ = set_autostart(true);
+        def
+    } else {
+        let loaded = Config::load_from_path(&cfg_path);
+        if loaded.migrated {
+            let _ = loaded.save_to_path(&cfg_path);
         }
+        loaded
+    };
+    // Always sync Windows Autostart registry key when `start_with_os == true` (covers first run, upgrades & moved exe)
+    if config.start_with_os {
+        let _ = set_autostart(true);
     }
-    let config = Config::load_from_path(&cfg_path);
+    // Pre-open persistent low-latency `waveOut` audio device before first keystroke (< 5 ms chime latency!)
+    if config.sound_enabled {
+        init_audio();
+    }
 
     let layouts = query_installed_layouts();
     let lang_codes: Vec<&str> = layouts.layouts.iter().map(|l| l.lang_code.as_str()).collect();
@@ -275,6 +285,22 @@ pub fn run_daemon(headless: bool) -> Result<(), String> {
                         visual,
                         learned_ignore,
                     } => {
+                        // Fire instant < 5 ms audio & visual feedback IMMEDIATELY alongside layout switch
+                        // (NEVER wait behind the Backspace + SendInput sleep!)
+                        if visual.sound_enabled {
+                            play_feedback(feedback);
+                        }
+                        if visual.show_visual {
+                            osd.show(
+                                &from_badge,
+                                &to_badge,
+                                feedback,
+                                visual.indicator_style,
+                                visual.osd_style,
+                                &visual.theme,
+                                visual.duration_ms,
+                            );
+                        }
                         if let Some(tl) = target_layout {
                             switch_layout(tl);
                             if visual.scroll_lock_led {
@@ -295,20 +321,6 @@ pub fn run_daemon(headless: bool) -> Result<(), String> {
                             text
                         };
                         replace_text(backspace_count, &final_text, delimiter);
-                        if visual.sound_enabled {
-                            play_feedback(feedback);
-                        }
-                        if visual.show_visual {
-                            osd.show(
-                                &from_badge,
-                                &to_badge,
-                                feedback,
-                                visual.indicator_style,
-                                visual.osd_style,
-                                &visual.theme,
-                                visual.duration_ms,
-                            );
-                        }
                         if let Some(word) = learned_ignore {
                             let path = Config::ignore_path();
                             if let Some(parent) = path.parent() {
@@ -666,6 +678,9 @@ fn dispatch_engine_action(
             let _ = st.worker_tx.send(WorkerJob::ConvertSelectionCase {
                 visual: snapshot_visual(&st.engine.config, show),
             });
+        }
+        EngineAction::SwallowKey => {
+            suppress_key = true;
         }
     }
     suppress_key

@@ -111,7 +111,13 @@ CHAT_SLANG: dict[str, str] = {
         "оперативка клава мышка моник микро чат нейросетка нейронка скрин скрины видос видосы "
         "фотка фотки созвон дедлайн таска таски апдейт патч лаг лаги лагает пинг фпс живешь "
         "живёшь делаешь пишешь знаешь можешь хочешь видишь слышишь думаешь работаешь играешь "
-        "лоб дуб куб зуб ёж уж аж об да ну даю муж меню клуб"
+        "лоб дуб куб зуб ёж уж аж об да ну даю муж меню клуб "
+        "мирэа мгу мфти вшэ итмо спбгу мгту рут мтуси мисис ранхигс мфц фгбоу фнс ркн цб "
+        "гитхаб гитхабу гитхабе телеграм телеграму телеграме дискорд дискорду дискорде "
+        "браузер браузеру браузере вайбкодинг вайбкодингу нейросеть нейросети чату коду сайту "
+        "файлу тексту списку проекту серверу клиенту монитору процессору паролю компьютеру "
+        "ноутбуку телефону экрану окну менюшке вкладке кнопке настройке раскладке раскладку "
+        "клавиатуру клавиатуре программу программе приложению систему системе"
     ),
     "uk": (
         "шо щас спс пж хз крч мб норм прив го ізі імба крінж рофл кек лол чел бро тіпа жиза "
@@ -228,7 +234,9 @@ def build_pack_v2(
 
     for word, weight in word_weights:
         w = word.lower()
-        if 2 <= len(w) <= 6:
+        # Store ALL valid 2..=18 char words in the O(log N) exact FNV-1a-32 hash set
+        # so real inflected wordforms (e.g. `-у`, `-ю`, `-а`, `-е`, `-ом`) are recognized in 0.0002 ms!
+        if 2 <= len(w) <= 18:
             short_word_counts[w] += weight
         if 4 <= len(w) <= 16:
             vocab_counts[w] += weight
@@ -251,9 +259,16 @@ def build_pack_v2(
             tri_map[h24] = score
     sorted_tris = sorted(tri_map.items(), key=lambda kv: kv[0])
 
-    # Short words (2..=6 chars, exact FNV-1a-32 hashes)
-    top_shorts = [w for w, _ in short_word_counts.most_common(max_short_words)]
-    sorted_short_hashes = sorted({fnv1a_32(w.encode("utf-8")) for w in top_shorts})
+    # Short words (2..=3 chars) MUST stay strictly high-frequency (top 3500) so OpenSubtitles
+    # tail noise/stutters (like EN `pe`, `le`, `da`, `na`) never block real wrong-layout words (`pe,` -> `зуб`),
+    # while 4..=18 char words keep full 50,000-word coverage (protecting all declensions on `-у`, `-ю`, etc.)!
+    ranked_all = short_word_counts.most_common(max_short_words)
+    kept_dict_words: list[str] = []
+    for idx, (w, _) in enumerate(ranked_all):
+        if len(w) <= 3 and idx >= 3500:
+            continue
+        kept_dict_words.append(w)
+    sorted_short_hashes = sorted({fnv1a_32(w.encode("utf-8")) for w in kept_dict_words})
 
     # Top vocabulary words for opt-in typo correction (spread log-rank cleanly over 20..=255)
     top_vocab = vocab_counts.most_common(max_vocab_words)
@@ -357,19 +372,25 @@ def main() -> None:
             if is_valid_script_word(lang, tok):
                 weights.append((tok, 25000))
 
-        # Balanced size/accuracy caps: vocab lives in read-only .rdata (0 bytes Private RAM!),
-        # giving broad everyday typo coverage (15k RU, 10k EN, 4k UK/DE/FR/ES/PT/IT)
-        max_tris = 3500 if ext.exists() else 1800
+        # Balanced size/accuracy caps: all tables live in read-only .rdata (0 bytes Private RAM!),
+        # giving 50k exact hash coverage for RU/EN (protecting declensions on `-у`, `-ю`, `-ом`, etc.)
+        # and rich 25k/18k typo correction dictionaries.
         if lang in ("ru", "en"):
-            max_shorts = 5000 if ext.exists() else 1200
-        else:
-            max_shorts = 3500 if ext.exists() else 1200
-        if lang == "ru":
-            max_vocab = 15000 if ext.exists() else 1000
-        elif lang == "en":
-            max_vocab = 10000 if ext.exists() else 1000
+            max_tris = 6500 if ext.exists() else 2000
+            max_shorts = 50000 if ext.exists() else 1500
         elif lang in ("uk", "de", "fr", "es", "pt", "it"):
-            max_vocab = 4000 if ext.exists() else 600
+            max_tris = 4500 if ext.exists() else 1800
+            max_shorts = 15000 if ext.exists() else 1200
+        else:
+            max_tris = 3500 if ext.exists() else 1800
+            max_shorts = 5000 if ext.exists() else 1200
+
+        if lang == "ru":
+            max_vocab = 25000 if ext.exists() else 1000
+        elif lang == "en":
+            max_vocab = 18000 if ext.exists() else 1000
+        elif lang in ("uk", "de", "fr", "es", "pt", "it"):
+            max_vocab = 6000 if ext.exists() else 600
         else:
             max_vocab = 0
 

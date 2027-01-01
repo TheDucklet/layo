@@ -9,7 +9,7 @@
 //! - Live visual indicator preview + sound preview + native Export/Import backup `.toml`
 //! - Live full-engine Phrase Test Lab
 
-use layo_core::config::{Config, IndicatorStyle, OsdStyle, Snippet};
+use layo_core::config::{Config, IndicatorStyle, OsdStyle, Snippet, SnippetMode};
 use layo_core::engine::{Engine, EngineAction, FeedbackKind, InputEvent};
 use layo_core::keymap::LayoutTable;
 use layo_core::packs::{registry_all, ALL_PACKS};
@@ -33,6 +33,7 @@ pub struct SettingsCallbacks {
     pub on_preview_indicator: Box<dyn Fn(IndicatorStyle, OsdStyle, String, u32) + Send + Sync>,
     pub on_pick_save: Box<dyn Fn() -> Option<PathBuf> + Send + Sync>,
     pub on_pick_open: Box<dyn Fn() -> Option<PathBuf> + Send + Sync>,
+    pub on_open_url: Box<dyn Fn(String) + Send + Sync>,
 }
 
 enum UserEvent {
@@ -91,6 +92,10 @@ pub fn run_settings_window(
                 let _ = proxy.send_event(UserEvent::EvalScript(script));
             } else if body == "TEST_SOUND" {
                 (cb.on_test_sound)();
+            } else if let Some(url) = body.strip_prefix("OPEN_URL:") {
+                if url.starts_with("https://") {
+                    (cb.on_open_url)(url.to_string());
+                }
             } else if body == "TEST_INDICATOR" {
                 let cfg_snap = cfg_for_ipc.lock().map(|g| g.clone()).unwrap_or_default();
                 let preview_style = if cfg_snap.indicator_style == IndicatorStyle::None {
@@ -535,6 +540,7 @@ fn apply_test_action(
             *cur_layout = target_layout;
             log.push(format!("IME {}→{}: {}", from_badge, to_badge, latin_keys));
         }
+        EngineAction::SwallowKey => {}
         _ => {}
     }
 }
@@ -638,7 +644,7 @@ fn build_init_json(
     ign_json.push(']');
 
     format!(
-        "{{\"system_lang\":{},\"fixed_count\":{},\"config\":{{\"enabled\":{},\"mode\":{},\"ui_lang\":{},\"theme\":{},\"sensitivity\":{:.2},\"indicator_style\":{},\"show_osd\":{},\"osd_style\":{},\"osd_duration_ms\":{},\"sound_enabled\":{},\"auto_capitalize\":{},\"caps_lock_fix\":{},\"typo_fix\":{},\"auto_hyphen\":{},\"auto_yo\":{},\"scroll_lock_led\":{},\"double_shift_switch\":{},\"pause_in_games\":{},\"pause_in_passwords\":{},\"auto_learn_on_undo\":{},\"start_with_os\":{},\"hotkey_convert\":{},\"hotkey_convert_line\":{},\"hotkey_convert_case\":{},\"hotkey_undo\":{},\"hotkey_pause\":{},\"app_rules\":{},\"snippets\":{}}},\"layouts\":{},\"running_apps\":{},\"ignore_words\":{}}}",
+        "{{\"system_lang\":{},\"fixed_count\":{},\"config\":{{\"enabled\":{},\"mode\":{},\"ui_lang\":{},\"theme\":{},\"sensitivity\":{:.2},\"indicator_style\":{},\"show_osd\":{},\"osd_style\":{},\"osd_duration_ms\":{},\"sound_enabled\":{},\"auto_capitalize\":{},\"collapse_double_spaces\":{},\"caps_lock_fix\":{},\"typo_fix\":{},\"auto_hyphen\":{},\"auto_yo\":{},\"scroll_lock_led\":{},\"double_shift_switch\":{},\"snippet_mode\":{},\"pause_in_games\":{},\"pause_in_passwords\":{},\"auto_learn_on_undo\":{},\"start_with_os\":{},\"hotkey_convert\":{},\"hotkey_convert_line\":{},\"hotkey_convert_case\":{},\"hotkey_undo\":{},\"hotkey_pause\":{},\"app_rules\":{},\"snippets\":{}}},\"layouts\":{},\"running_apps\":{},\"ignore_words\":{}}}",
         json_escape(sys_lang),
         fixed_count,
         cfg.enabled,
@@ -652,12 +658,14 @@ fn build_init_json(
         cfg.osd_duration_ms,
         cfg.sound_enabled,
         cfg.auto_capitalize,
+        cfg.collapse_double_spaces,
         cfg.caps_lock_fix,
         cfg.typo_fix,
         cfg.auto_hyphen,
         cfg.auto_yo,
         cfg.scroll_lock_led,
         cfg.double_shift_switch,
+        json_escape(cfg.snippet_mode.as_str()),
         cfg.pause_in_games,
         cfg.pause_in_passwords,
         cfg.auto_learn_on_undo,
@@ -703,6 +711,8 @@ fn parse_save_payload(base_cfg: Config, json: &str) -> Option<(Config, Vec<Strin
     if let Some(n) = extract_num(json, "\"osd_duration_ms\"") { cfg.osd_duration_ms = (n as u32).clamp(200, 3000); }
     if let Some(b) = extract_bool(json, "\"sound_enabled\"") { cfg.sound_enabled = b; }
     if let Some(b) = extract_bool(json, "\"auto_capitalize\"") { cfg.auto_capitalize = b; }
+    if let Some(b) = extract_bool(json, "\"collapse_double_spaces\"") { cfg.collapse_double_spaces = b; }
+    if let Some(s) = extract_str(json, "\"snippet_mode\"") { cfg.snippet_mode = SnippetMode::from_str(&s); }
     if let Some(b) = extract_bool(json, "\"caps_lock_fix\"") { cfg.caps_lock_fix = b; }
     if let Some(b) = extract_bool(json, "\"typo_fix\"") { cfg.typo_fix = b; }
     if let Some(b) = extract_bool(json, "\"auto_hyphen\"") { cfg.auto_hyphen = b; }

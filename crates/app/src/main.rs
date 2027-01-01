@@ -106,6 +106,12 @@ fn main() {
         {
             let cfg_path = Config::config_path();
             let cfg = Config::load_from_path(&cfg_path);
+            if cfg.migrated {
+                let _ = cfg.save_to_path(&cfg_path);
+                if cfg.start_with_os {
+                    let _ = layo_platform::set_autostart(true);
+                }
+            }
             let layouts = layo_platform::query_installed_layouts();
             let running_apps = layo_platform::enumerate_user_apps();
             let sys_lang = layo_platform::system_ui_lang();
@@ -135,6 +141,7 @@ fn main() {
                     }),
                     on_pick_save: Box::new(|| layo_platform::pick_save_backup_path()),
                     on_pick_open: Box::new(|| layo_platform::pick_open_backup_path()),
+                    on_open_url: Box::new(|url| layo_platform::open_url(&url)),
                 },
             ) {
                 eprintln!("Settings UI error: {}", e);

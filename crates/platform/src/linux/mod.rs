@@ -593,6 +593,12 @@ pub fn run_daemon(_headless: bool) -> Result<(), String> {
                         play_feedback(FeedbackKind::LayoutSwitch);
                     }
                 }
+                EngineAction::SwallowKey => {
+                    ignore_until_ms = now_ms() + 80;
+                    let _ = ctrl_conn.xtest_fake_input(xproto::KEY_PRESS_EVENT, 22, 0, root, 0, 0, 0);
+                    let _ = ctrl_conn.xtest_fake_input(xproto::KEY_RELEASE_EVENT, 22, 0, root, 0, 0, 0);
+                    let _ = ctrl_conn.flush();
+                }
                 _ => {}
             }
         }

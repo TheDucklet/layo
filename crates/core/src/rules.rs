@@ -72,25 +72,17 @@ pub struct RuleStore {
 impl RuleStore {
     pub fn new() -> Self {
         let mut store = Self::default();
-        // Sensible built-in developer defaults: IDEs & terminals default to ManualOnly
+        // All built-in apps default to AutoFix (users can override any app in Settings -> App Rules)
         for proc_name in &[
             "WindowsTerminal.exe",
             "cmd.exe",
             "powershell.exe",
-            "pwsh.exe",
             "Code.exe",
             "idea64.exe",
-            "clion64.exe",
-            "pycharm64.exe",
-            "wezterm-gui.exe",
-            "alacritty.exe",
-            "kitty",
-            "Terminal",
-            "iTerm2",
         ] {
             store.app_rules.push(AppRule {
                 process_name: (*proc_name).to_string(),
-                mode: SwitchMode::ManualOnly,
+                mode: SwitchMode::AutoFix,
             });
         }
         store

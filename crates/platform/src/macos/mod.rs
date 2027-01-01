@@ -572,6 +572,7 @@ unsafe extern "C" fn event_tap_callback(
             }
             event
         }
+        EngineAction::SwallowKey => core::ptr::null_mut(),
         _ => event,
     }
 }

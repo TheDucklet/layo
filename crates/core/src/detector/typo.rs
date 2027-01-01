@@ -1,10 +1,17 @@
 //! Opt-in ultra-lightweight typo correction (Damerau-Levenshtein distance = 1).
 //! OFF by default (0 bytes RAM / 0 CPU when disabled).
-//! Zero heap allocations inside the vocabulary scan (< 0.15 ms over 15,000 words).
-//! Weighted by real human typing biomechanics:
-//!   Transposition (`начаьт->начать`) > Doubled key (`приввет->привет`) >
-//!   Skipped key (`поробовал->попробовал`) >> Non-duplicate extra / substitution,
-//! while protecting valid declensions (`программиста`) and slang (`дупер`).
+//! Zero heap allocations inside the vocabulary scan (< 0.15 ms over 25,000 words).
+//!
+//! Anti-false-positive guarantees (specifically protecting Russian declensions on `-у`/`-ю`/`-а`/`-е`
+//! and unknown acronyms/abbreviations like `мирэа`, `вшэ`, `фгбоу`):
+//! 1. O(log N) check against the full 50,000-word read-only `.rdata` dictionary hash set first.
+//! 2. NEVER deletes a non-duplicate character (`NonDupExtra` disabled: prevents `мирэа -> мира`
+//!    and prevents stripping `-у` off inflected nouns like `браузеру -> браузер`, `чату -> чат`!).
+//! 3. Inflection-ending shield: NEVER alters the last 2 characters via `MissingChar`, `DuplicateExtra`,
+//!    or `Substitution` (even when trigrams are unseen!), only allowing adjacent `Transposition`
+//!    like `начаьт -> начать`.
+//! 4. Physical keyboard-adjacency requirement for `Substitution`: a 1-char substitution only fires
+//!    inside the word interior when the wrong key is physically adjacent on QWERTY / ЙЦУКЕН!
 
 use crate::detector::ngram::LangModel;
 
@@ -13,7 +20,6 @@ enum EditKind {
     Transposition,
     DuplicateExtra,
     MissingChar,
-    NonDupExtra,
     Substitution,
 }
 
@@ -32,10 +38,19 @@ pub fn suggest_typo_fix(word: &str, model: &LangModel<'_>) -> Option<String> {
         return None;
     }
 
-    let lower = word.to_lowercase();
-    let eval = model.evaluate_word(&lower);
+    // Never touch ALL-CAPS acronyms (`МИРЭА`, `ФГБОУ`, `МФТИ`, `HTTPS`)!
+    if word.chars().all(|c| c.is_uppercase()) {
+        return None;
+    }
 
-    // Never touch a word that is already a verified short word (2..=6 chars)
+    let lower = word.to_lowercase();
+
+    // Instant O(log N) exact check against the full 50,000-word dictionary!
+    if model.has_dict_word(&lower) {
+        return None;
+    }
+
+    let eval = model.evaluate_word(&lower);
     if eval.is_short_word_hit {
         return None;
     }
@@ -57,11 +72,9 @@ pub fn suggest_typo_fix(word: &str, model: &LangModel<'_>) -> Option<String> {
 
     let mut cand_chars = ['\0'; 20];
     for (cand, rank) in model.iter_vocab() {
-        // Exact match in 15k vocab -> word is 100% valid, abort immediately!
         if cand.len() == lower_bytes && cand == lower {
             return None;
         }
-        // Fast UTF-8 byte-length pre-filter (single Cyrillic/Latin edit changes bytes by at most 2)
         if cand.len().abs_diff(lower_bytes) > 2 {
             continue;
         }
@@ -80,17 +93,28 @@ pub fn suggest_typo_fix(word: &str, model: &LangModel<'_>) -> Option<String> {
             continue;
         }
 
-        let Some((kind, edit_pos)) = classify_damerau_dist_1(lower_slice, &cand_chars[..m]) else {
+        let Some((kind, edit_pos)) = classify_safe_typo(lower_slice, &cand_chars[..m]) else {
             continue;
         };
 
+        // Strict inflection-ending shield (applies ALWAYS, even when trigrams are unseen!):
+        // Protects ALL Russian grammatical endings (`-у`, `-ю`, `-а`, `-я`, `-е`, `-и`, `-ы`, `-о`)
+        // while still allowing end-of-word transpositions like `начаьт -> начать`!
+        let max_len = n.max(m);
+        if kind != EditKind::Transposition && edit_pos + 2 >= max_len {
+            continue;
+        }
+        // Never substitute the very first letter (protects proper names & distinct root words)
+        if kind == EditKind::Substitution && edit_pos == 0 {
+            continue;
+        }
+
         // Biomechanical human-typing prior:
         let bias: i16 = match kind {
-            EditKind::Transposition => 28,
-            EditKind::DuplicateExtra => 22,
+            EditKind::Transposition => 30,
+            EditKind::DuplicateExtra => 24,
             EditKind::MissingChar => 16,
-            EditKind::Substitution => 0,
-            EditKind::NonDupExtra => -25,
+            EditKind::Substitution => -6,
         };
         let eff_score = (rank as i16) + bias;
 
@@ -108,29 +132,27 @@ pub fn suggest_typo_fix(word: &str, model: &LangModel<'_>) -> Option<String> {
         }
     }
 
-    let (winner, winner_score, kind, edit_pos) = best?;
-    let max_len = n.max(winner.chars().count());
+    let (winner, winner_score, kind, _) = best?;
 
     if eval.unseen_trigrams > 0 {
         // Word contains impossible/unseen trigrams (`начаьт`, `првиет`, `спсаибо`)
         let min_score = match kind {
-            EditKind::Transposition | EditKind::DuplicateExtra => 45,
-            EditKind::MissingChar => 50,
-            EditKind::Substitution | EditKind::NonDupExtra => 60,
+            EditKind::Transposition | EditKind::DuplicateExtra => 48,
+            EditKind::MissingChar => 58,
+            EditKind::Substitution => 85,
         };
         if winner_score < min_score {
             return None;
         }
-        if second_best_score > i16::MIN && (winner_score - second_best_score) < 14 {
+        if second_best_score > i16::MIN && (winner_score - second_best_score) < 16 {
             return None;
         }
     } else {
-        // All trigrams happen to exist in the language (`поробовал`, `приввет`, or valid slang `дупер`):
-        // 1. NEVER apply 1-char Substitution or NonDupExtra when all trigrams are plausible (protects `дупер`!).
-        if matches!(kind, EditKind::Substitution | EditKind::NonDupExtra) {
+        // All trigrams exist in the language (`поробовал`, `приввет`, or valid slang):
+        // Never substitute when all trigrams are plausible!
+        if kind == EditKind::Substitution {
             return None;
         }
-        // 2. Require length >= 5 for transpositions/doubled keys, >= 6 for skipped keys
         let min_len = match kind {
             EditKind::MissingChar => 6,
             _ => 5,
@@ -138,15 +160,10 @@ pub fn suggest_typo_fix(word: &str, model: &LangModel<'_>) -> Option<String> {
         if n < min_len {
             return None;
         }
-        // 3. Inflection-ending guard: NEVER alter the last 2 chars via MissingChar/DuplicateExtra
-        //    when trigrams are valid (protects valid case/gender declensions like `программиста`!).
-        if kind != EditKind::Transposition && edit_pos + 2 >= max_len {
+        if winner_score < 54 {
             return None;
         }
-        if winner_score < 50 {
-            return None;
-        }
-        if second_best_score > i16::MIN && (winner_score - second_best_score) < 18 {
+        if second_best_score > i16::MIN && (winner_score - second_best_score) < 20 {
             return None;
         }
     }
@@ -154,9 +171,10 @@ pub fn suggest_typo_fix(word: &str, model: &LangModel<'_>) -> Option<String> {
     Some(match_casing(word, winner))
 }
 
-/// Returns `Some((EditKind, edit_pos))` if `a` (typed) and `b` (dictionary) are at
-/// Damerau-Levenshtein distance 1, or `None` otherwise.
-fn classify_damerau_dist_1(a: &[char], b: &[char]) -> Option<(EditKind, usize)> {
+/// Classify a safe biomechanical 1-edit typo between `a` (typed) and `b` (dictionary).
+/// Intentionally REJECTS `NonDupExtra` (random extra character like `мирэа` vs `мира` or `чату` vs `чат`),
+/// and requires physical keyboard-neighbor adjacency for `Substitution`!
+fn classify_safe_typo(a: &[char], b: &[char]) -> Option<(EditKind, usize)> {
     let n = a.len();
     let m = b.len();
 
@@ -173,7 +191,14 @@ fn classify_damerau_dist_1(a: &[char], b: &[char]) -> Option<(EditKind, usize)> 
             }
         }
         match d {
-            1 => Some((EditKind::Substitution, diffs[0])),
+            1 => {
+                let p = diffs[0];
+                if are_keyboard_neighbors(a[p], b[p]) {
+                    Some((EditKind::Substitution, p))
+                } else {
+                    None
+                }
+            }
             2 => {
                 let (i, j) = (diffs[0], diffs[1]);
                 if j == i + 1 && a[i] == b[j] && a[j] == b[i] {
@@ -185,7 +210,7 @@ fn classify_damerau_dist_1(a: &[char], b: &[char]) -> Option<(EditKind, usize)> 
             _ => None,
         }
     } else if n + 1 == m {
-        // 1 missing char in typed `a` (`поробовал` -> `попробовал`)
+        // 1 skipped char in typed `a` (`поробовал` -> `попробовал`)
         let (mut i, mut j, mut edit_pos) = (0, 0, None);
         while i < n && j < m {
             if a[i] == b[j] {
@@ -200,7 +225,7 @@ fn classify_damerau_dist_1(a: &[char], b: &[char]) -> Option<(EditKind, usize)> 
         }
         Some((EditKind::MissingChar, edit_pos.unwrap_or(n)))
     } else if n == m + 1 {
-        // 1 extra char in typed `a` (`приввет` -> `привет` vs `поробовал` -> `пробовал`)
+        // ONLY allow accidental DOUBLED key (`приввет` -> `привет`); NEVER strip a distinct letter!
         let (mut i, mut j, mut edit_pos) = (0, 0, None);
         while i < n && j < m {
             if a[i] == b[j] {
@@ -215,15 +240,42 @@ fn classify_damerau_dist_1(a: &[char], b: &[char]) -> Option<(EditKind, usize)> 
         }
         let pos = edit_pos.unwrap_or(m);
         let is_dup = (pos > 0 && a[pos] == a[pos - 1]) || (pos + 1 < n && a[pos] == a[pos + 1]);
-        let kind = if is_dup {
-            EditKind::DuplicateExtra
+        if is_dup {
+            Some((EditKind::DuplicateExtra, pos))
         } else {
-            EditKind::NonDupExtra
-        };
-        Some((kind, pos))
+            None
+        }
     } else {
         None
     }
+}
+
+/// Returns true if two lowercase letters sit physically adjacent (<= 1 key apart)
+/// on standard QWERTY or Russian ЙЦУКЕН keyboards.
+fn are_keyboard_neighbors(c1: char, c2: char) -> bool {
+    let Some((r1, k1)) = key_grid_pos(c1) else {
+        return false;
+    };
+    let Some((r2, k2)) = key_grid_pos(c2) else {
+        return false;
+    };
+    (r1 - r2).abs() <= 1 && (k1 - k2).abs() <= 1
+}
+
+fn key_grid_pos(c: char) -> Option<(i8, i8)> {
+    const ROWS_EN: [&str; 3] = ["qwertyuiop", "asdfghjkl", "zxcvbnm"];
+    const ROWS_RU: [&str; 3] = ["йцукенгшщзхъ", "фывапролджэ", "ячсмитьбю"];
+    for (r, row) in ROWS_EN.iter().enumerate() {
+        if let Some(col) = row.chars().position(|ch| ch == c) {
+            return Some((r as i8, col as i8));
+        }
+    }
+    for (r, row) in ROWS_RU.iter().enumerate() {
+        if let Some(col) = row.chars().position(|ch| ch == c) {
+            return Some((r as i8, col as i8));
+        }
+    }
+    None
 }
 
 /// Preserve original capitalization style (`AllCaps`, `TitleCase`, or `lowercase`).

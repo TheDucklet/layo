@@ -196,6 +196,31 @@
     flex-direction: column;
     gap: 3px;
   }
+  .sidebar-links {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 4px;
+  }
+  .subtle-link {
+    appearance: none;
+    border: none;
+    background: transparent;
+    padding: 0;
+    font: inherit;
+    font-size: 11px;
+    color: var(--text-muted);
+    cursor: pointer;
+    transition: color 150ms var(--ease);
+  }
+  .subtle-link:hover {
+    color: var(--text);
+    text-decoration: underline;
+  }
+  .sidebar-dot {
+    color: var(--border-strong);
+    font-size: 11px;
+  }
   .stat-line {
     font-variant-numeric: tabular-nums;
     color: var(--text);
@@ -588,7 +613,7 @@
     <div class="brand">
       <div class="brand-mark">L</div>
       <span class="brand-name">Layo</span>
-      <span class="brand-ver">v0.5.0</span>
+      <span class="brand-ver">v0.6.0</span>
     </div>
     <button class="nav-btn active" data-page="general"><span data-i18n="nav_general">Основные</span></button>
     <button class="nav-btn" data-page="languages"><span data-i18n="nav_languages">Языки</span></button>
@@ -599,6 +624,11 @@
     <button class="nav-btn" data-page="testlab"><span data-i18n="nav_testlab">Тест-лаб</span></button>
     <div class="sidebar-foot">
       <span class="stat-line" id="stat-line" style="display:none;"></span>
+      <div class="sidebar-links">
+        <button class="subtle-link" id="link-github">GitHub</button>
+        <span class="sidebar-dot">·</span>
+        <button class="subtle-link" id="link-donate" data-i18n="link_donate">Поддержать</button>
+      </div>
       <span data-i18n="footer_offline">100% Офлайн · Без телеметрии</span>
     </div>
   </aside>
@@ -732,8 +762,15 @@
             </div>
             <div class="row">
               <div class="row-info">
-                <div class="row-title" data-i18n="lbl_caps">Исправлять случайный CapsLock</div>
-                <div class="row-desc" data-i18n="desc_caps">Чинит пРИВЕТ → Привет при включённом CapsLock (не трогает iPHONE)</div>
+                <div class="row-title" data-i18n="lbl_dblspace">Убирать лишние пробелы</div>
+                <div class="row-desc" data-i18n="desc_dblspace">Автоматически убирает случайные двойные пробелы между словами (не трогает отступы в начале строки)</div>
+              </div>
+              <label class="toggle"><input type="checkbox" id="collapse_double_spaces" class="autosave" /><span class="toggle-track"></span></label>
+            </div>
+            <div class="row">
+              <div class="row-info">
+                <div class="row-title" data-i18n="lbl_caps">Исправлять CapsLock и две заглавные</div>
+                <div class="row-desc" data-i18n="desc_caps">Чинит пРИВЕТ и ПРивет → Привет (не трогает iPHONE и аббревиатуры)</div>
               </div>
               <label class="toggle"><input type="checkbox" id="caps_lock_fix" class="autosave" /><span class="toggle-track"></span></label>
             </div>
@@ -842,7 +879,7 @@
             <div class="row">
               <div class="row-info">
                 <div class="row-title" data-i18n="lbl_hk_line">Перевести всю последнюю строку</div>
-                <div class="row-desc" data-i18n="desc_hk_line">Переводит до 8 последних слов целиком без выделения (как в Mahou/Punto)</div>
+                <div class="row-desc" data-i18n="desc_hk_line">Переводит до 8 последних слов целиком без выделения</div>
               </div>
               <input type="text" id="hotkey_convert_line" class="hotkey-rec" readonly />
             </div>
@@ -873,7 +910,7 @@
             <div class="row">
               <div class="row-info">
                 <div class="row-title" data-i18n="lbl_dshift">Двойной Shift для конвертации</div>
-                <div class="row-desc" data-i18n="desc_dshift">Быстрое двойное нажатие Shift переводит последнее слово или выделение (как в Caramba/Mahou)</div>
+                <div class="row-desc" data-i18n="desc_dshift">Быстрое двойное нажатие Shift переводит последнее слово или выделение</div>
               </div>
               <label class="toggle"><input type="checkbox" id="double_shift_switch" class="autosave" /><span class="toggle-track"></span></label>
             </div>
@@ -910,11 +947,24 @@
         <!-- SNIPPETS -->
         <section class="page" id="page-snippets">
           <h1 data-i18n="snip_title">Сокращения</h1>
-          <p class="subtitle" data-i18n="snip_sub">Автоматически разворачивает короткий триггер в длинную фразу по пробелу или Enter (отмена по Ctrl+Z).</p>
+          <p class="subtitle" data-i18n="snip_sub">Автодополнение длинных фраз по началу слова или по точному короткому триггеру (отмена по Ctrl+Z).</p>
+
+          <div class="group">
+            <div class="row">
+              <div class="row-info">
+                <div class="row-title" data-i18n="lbl_snip_mode">Режим подстановки</div>
+                <div class="row-desc" id="snip-mode-desc" data-i18n="desc_snip_prefix">Начинаешь писать начало фразы (напр. вект / векто / вектор) — подставляется полный текст</div>
+              </div>
+              <select id="snippet_mode" class="autosave">
+                <option value="prefix" data-i18n="snip_mode_prefix">По началу слова (префикс)</option>
+                <option value="exact" data-i18n="snip_mode_exact">Точное сокращение (триггер)</option>
+              </select>
+            </div>
+          </div>
 
           <div class="inline-form">
-            <input type="text" id="new-snip-trigger" style="flex:0 0 155px;" placeholder="мирэа" />
-            <input type="text" id="new-snip-expansion" placeholder="ФГБОУ ВО «РТУ МИРЭА»" />
+            <input type="text" id="new-snip-trigger" style="flex:0 0 165px;" placeholder="Начало (напр. вект)" />
+            <input type="text" id="new-snip-expansion" placeholder="ООО «Вектор Технологий»" />
             <button class="btn btn-primary" id="btn-add-snip" data-i18n="btn_add">Добавить</button>
           </div>
 
@@ -1006,7 +1056,7 @@ const I18N = {
   ru: {
     nav_general: "Основные", nav_languages: "Языки", nav_hotkeys: "Хоткеи",
     nav_apps: "Приложения", nav_snippets: "Сокращения", nav_exceptions: "Исключения", nav_testlab: "Тест-лаб",
-    footer_offline: "100% Офлайн · Без телеметрии",
+    footer_offline: "100% Офлайн · Без телеметрии", link_donate: "Поддержать",
     general_title: "Основные", general_sub: "Автозапуск, индикация, звук и умные функции набора.",
     lbl_enable: "Включить Layo", desc_enable: "Автоматическое отслеживание раскладки в фоне",
     state_on: "Активен", state_off: "Пауза",
@@ -1024,7 +1074,8 @@ const I18N = {
     lbl_sound: "Звук переключения", desc_sound: "Короткий мягкий сигнал (45 мс) при смене раскладки, правке или отмене",
     btn_test_sound: "Проверить",
     lbl_autocap: "Заглавная после точки", desc_autocap: "Делает первую букву заглавной после «. », «! », «? » (не трогает т.д., 1. и URL)",
-    lbl_caps: "Исправлять случайный CapsLock", desc_caps: "Чинит пРИВЕТ → Привет при включённом CapsLock (не трогает iPHONE)",
+    lbl_dblspace: "Убирать лишние пробелы", desc_dblspace: "Автоматически убирает случайные двойные пробелы между словами (не трогает отступы в начале строки)",
+    lbl_caps: "Исправлять CapsLock и две заглавные", desc_caps: "Чинит пРИВЕТ и ПРивет → Привет (не трогает iPHONE и аббревиатуры)",
     lbl_typo: "Исправление опечаток (опц.)", desc_typo: "Поправляет явные опечатки (поробовал → попробовал, начаьт → начать, првиет → привет)",
     lbl_hyphen: "Умный авто-дефис (опц.)", desc_hyphen: "Ставит обязательный дефис (что то / чтото → что-то, где то → где-то)",
     lbl_autoyo: "Умная авто-«ё» (опц.)", desc_autoyo: "Восстанавливает «ё» в однозначных словах (еще → ещё, идет → идёт, самолет → самолёт), не трогает «все/всё»",
@@ -1041,15 +1092,21 @@ const I18N = {
     lbl_sens: "Чувствительность", desc_sens: "Ниже — меньше ложных; выше — быстрее на коротких словах",
     hk_title: "Горячие клавиши", hk_sub: "Нажми на поле и введи нужную комбинацию клавиш.",
     lbl_hk_conv: "Исправить слово / выделение", desc_hk_conv: "Конвертирует выделенную фразу или последнее слово (Pause тоже работает)",
-    lbl_hk_line: "Перевести всю последнюю строку", desc_hk_line: "Переводит до 8 последних слов целиком без выделения (как в Mahou/Punto)",
+    lbl_hk_line: "Перевести всю последнюю строку", desc_hk_line: "Переводит до 8 последних слов целиком без выделения",
     lbl_hk_case: "Сменить регистр выделенного", desc_hk_case: "Циклически меняет регистр: привет → ПРИВЕТ → Привет",
     lbl_hk_undo: "Отменить последнюю замену", desc_hk_undo: "Возвращает слово, раскладку и добавляет в исключения",
     lbl_hk_pause: "Пауза / Возобновить", desc_hk_pause: "Временно приостановить автопереключение во всей системе",
-    lbl_dshift: "Двойной Shift для конвертации", desc_dshift: "Быстрое двойное нажатие Shift переводит последнее слово или выделение (как в Caramba/Mahou)",
+    lbl_dshift: "Двойной Shift для конвертации", desc_dshift: "Быстрое двойное нажатие Shift переводит последнее слово или выделение",
     apps_title: "Правила приложений", apps_sub: "Начни вводить название программы — системные утилиты Windows скрыты, показываются только реальные приложения.",
     lbl_running_apps: "Сейчас запущены",
-    snip_title: "Сокращения", snip_sub: "Автоматически разворачивает короткий триггер в длинную фразу по пробелу или Enter (отмена по Ctrl+Z).",
-    snip_empty: "Пока пусто. Например: «мирэа» → «ФГБОУ ВО «РТУ МИРЭА»»",
+    snip_title: "Сокращения", snip_sub: "Автодополнение длинных фраз по началу слова или по точному короткому триггеру (отмена по Ctrl+Z).",
+    lbl_snip_mode: "Режим подстановки",
+    snip_mode_prefix: "По началу слова (префикс)", snip_mode_exact: "Точное сокращение (триггер)",
+    desc_snip_prefix: "Начинаешь писать начало фразы (напр. вект / векто / вектор) — подставляется полный текст",
+    desc_snip_exact: "Срабатывает только при точном вводе короткого слова-триггера (напр. адр → адрес)",
+    ph_snip_tr_prefix: "Начало (напр. вект)", ph_snip_ex_prefix: "ООО «Вектор Технологий»",
+    ph_snip_tr_exact: "Триггер (напр. адр)", ph_snip_ex_exact: "г. Москва, ул. Тверская, д. 1",
+    snip_empty: "Пока пусто. Например: «вект» → «ООО «Вектор Технологий»»",
     exc_title: "Исключения", exc_sub: "Слова из локального ignore.txt, которые Layo никогда не трогает.",
     lab_title: "Тест-лаборатория", lab_sub: "Проверка на живом движке (попробуй: ццц.нфтвуч.кг, привет. как дела, ghbdtn, z ghbdtn, ult-nj, тут).",
     btn_add: "Добавить", btn_check: "Проверить", btn_remove: "Удалить", btn_reset_tab: "Сбросить вкладку",
@@ -1063,7 +1120,7 @@ const I18N = {
   en: {
     nav_general: "General", nav_languages: "Languages", nav_hotkeys: "Hotkeys",
     nav_apps: "App Rules", nav_snippets: "Snippets", nav_exceptions: "Exceptions", nav_testlab: "Test Lab",
-    footer_offline: "100% Offline · Zero Telemetry",
+    footer_offline: "100% Offline · Zero Telemetry", link_donate: "Support",
     general_title: "General", general_sub: "Autostart, visual indicator, audio chime, and smart typing features.",
     lbl_enable: "Enable Layo", desc_enable: "Monitor keyboard layout automatically in background",
     state_on: "Active", state_off: "Paused",
@@ -1081,7 +1138,8 @@ const I18N = {
     lbl_sound: "Switch Sound", desc_sound: "Short pleasant chime (45 ms) on switch, fix, or undo",
     btn_test_sound: "Test",
     lbl_autocap: "Auto-Capitalize After Period", desc_autocap: "Capitalize first letter after '. ', '! ', '? ' (skips abbreviations, numbers & URLs)",
-    lbl_caps: "Fix Accidental CapsLock", desc_caps: "Fixes пРИВЕТ → Привет when CapsLock is ON (never touches iPHONE)",
+    lbl_dblspace: "Collapse Extra Spaces", desc_dblspace: "Automatically removes accidental double spaces between words (keeps line-start indentation)",
+    lbl_caps: "Fix CapsLock & Two Initial Caps", desc_caps: "Fixes пРИВЕТ and ПРивет → Привет (never touches iPHONE or acronyms)",
     lbl_typo: "Fix Obvious Typos (Opt-in)", desc_typo: "Correct clear 1-edit slips (првиет → привет, поробовал → попробовал)",
     lbl_hyphen: "Smart Auto-Hyphen (Opt-in)", desc_hyphen: "Fix mandatory hyphens (что то / чтото → что-то, где то → где-то)",
     lbl_autoyo: "Smart Russian Auto-ё (Opt-in)", desc_autoyo: "Restores 'ё' in unambiguous Russian words (еще → ещё, самолет → самолёт), never touches 'все/всё'",
@@ -1098,15 +1156,21 @@ const I18N = {
     lbl_sens: "Detection Sensitivity", desc_sens: "Lower reduces false positives; higher switches shorter words",
     hk_title: "Hotkeys", hk_sub: "Click any field and press your preferred shortcut.",
     lbl_hk_conv: "Convert Last Word / Selection", desc_hk_conv: "Converts highlighted phrase or last word (Pause also works)",
-    lbl_hk_line: "Convert Whole Last Line", desc_hk_line: "Converts up to 8 recent words without selecting (Mahou/Punto style)",
+    lbl_hk_line: "Convert Whole Last Line", desc_hk_line: "Converts up to 8 recent words without selecting",
     lbl_hk_case: "Cycle Selection Case", desc_hk_case: "Cycles highlighted text case: hello → HELLO → Hello",
     lbl_hk_undo: "Undo Last Switch", desc_hk_undo: "Revert replacement, restore layout & ignore word",
     lbl_hk_pause: "Toggle Pause / Active", desc_hk_pause: "Temporarily suspend automatic switching globally",
-    lbl_dshift: "Double-Shift Convert", desc_dshift: "Quickly double-tap Shift to convert last word or selection (Caramba/Mahou style)",
+    lbl_dshift: "Double-Shift Convert", desc_dshift: "Quickly double-tap Shift to convert last word or selection",
     apps_title: "App Rules", apps_sub: "Search real user apps — Windows system utilities are filtered out automatically.",
     lbl_running_apps: "Running Now",
-    snip_title: "Snippets", snip_sub: "Expand short triggers into full phrases on Space or Enter (Ctrl+Z reverts).",
-    snip_empty: "No snippets yet. Example: \"rtu\" → \"RTU MIREA University\"",
+    snip_title: "Snippets", snip_sub: "Auto-complete full phrases by starting prefix or exact short trigger (Ctrl+Z reverts).",
+    lbl_snip_mode: "Expansion Mode",
+    snip_mode_prefix: "Word Start (Prefix Auto-Complete)", snip_mode_exact: "Exact Trigger Match",
+    desc_snip_prefix: "Start typing the beginning (e.g. vect / vecto / vector) to complete the full phrase",
+    desc_snip_exact: "Expands only when the exact short trigger word is typed (e.g. addr → full address)",
+    ph_snip_tr_prefix: "Start (e.g. vect)", ph_snip_ex_prefix: "Vector Technologies LLC",
+    ph_snip_tr_exact: "Trigger (e.g. addr)", ph_snip_ex_exact: "123 Main St, Suite 400",
+    snip_empty: "No snippets yet. Example: \"vect\" → \"Vector Technologies LLC\"",
     exc_title: "Exceptions", exc_sub: "Words stored locally in ignore.txt that Layo will never auto-switch.",
     lab_title: "Test Lab", lab_sub: "Runs your live engine (try: ццц.нфтвуч.кг, привет. как дела, ghbdtn, z ghbdtn).",
     btn_add: "Add", btn_check: "Check", btn_remove: "Remove", btn_reset_tab: "Reset Tab",
@@ -1209,6 +1273,7 @@ function applyI18n() {
   });
   document.getElementById('new-app-name').placeholder = t('ph_app');
   document.getElementById('new-ignore-word').placeholder = t('ph_ignore');
+  updateSnippetModeUI();
   if (state.fixed_count > 0) {
     const sl = document.getElementById('stat-line');
     sl.style.display = 'block';
@@ -1256,6 +1321,8 @@ function hydrate(initial) {
   document.getElementById('osd_dur_val').textContent = c.osd_duration_ms || 750;
   document.getElementById('sound_enabled').checked = c.sound_enabled !== false;
   document.getElementById('auto_capitalize').checked = c.auto_capitalize !== false;
+  document.getElementById('collapse_double_spaces').checked = c.collapse_double_spaces !== false;
+  document.getElementById('snippet_mode').value = c.snippet_mode || 'prefix';
   document.getElementById('caps_lock_fix').checked = c.caps_lock_fix !== false;
   document.getElementById('typo_fix').checked = !!c.typo_fix;
   document.getElementById('auto_hyphen').checked = !!c.auto_hyphen;
@@ -1297,6 +1364,8 @@ function saveNow() {
   state.config.osd_duration_ms = Number(document.getElementById('osd_duration_ms').value);
   state.config.sound_enabled = document.getElementById('sound_enabled').checked;
   state.config.auto_capitalize = document.getElementById('auto_capitalize').checked;
+  state.config.collapse_double_spaces = document.getElementById('collapse_double_spaces').checked;
+  state.config.snippet_mode = document.getElementById('snippet_mode').value || 'prefix';
   state.config.caps_lock_fix = document.getElementById('caps_lock_fix').checked;
   state.config.typo_fix = document.getElementById('typo_fix').checked;
   state.config.auto_hyphen = document.getElementById('auto_hyphen').checked;
@@ -1345,6 +1414,20 @@ document.getElementById('btn-export-backup').addEventListener('click', () => {
 document.getElementById('btn-import-backup').addEventListener('click', () => {
   window.ipc.postMessage('IMPORT_BACKUP');
 });
+document.getElementById('link-github').addEventListener('click', () => {
+  window.ipc.postMessage('OPEN_URL:https://github.com/TheDucklet/layo');
+});
+document.getElementById('link-donate').addEventListener('click', () => {
+  window.ipc.postMessage('OPEN_URL:https://github.com/TheDucklet/layo/blob/main/SUPPORT.md');
+});
+
+function updateSnippetModeUI() {
+  const mode = (document.getElementById('snippet_mode').value || 'prefix');
+  const isExact = mode === 'exact';
+  document.getElementById('snip-mode-desc').textContent = t(isExact ? 'desc_snip_exact' : 'desc_snip_prefix');
+  document.getElementById('new-snip-trigger').placeholder = t(isExact ? 'ph_snip_tr_exact' : 'ph_snip_tr_prefix');
+  document.getElementById('new-snip-expansion').placeholder = t(isExact ? 'ph_snip_ex_exact' : 'ph_snip_ex_prefix');
+}
 
 function insertSnippetVar(token) {
   const inp = document.getElementById('new-snip-expansion');
@@ -1607,9 +1690,16 @@ document.getElementById('btn-add-app').addEventListener('click', () => {
 });
 
 function addSnippetNow() {
-  const tr = document.getElementById('new-snip-trigger').value.trim();
+  let tr = document.getElementById('new-snip-trigger').value.trim();
   const ex = document.getElementById('new-snip-expansion').value.trim();
-  if (!tr || !ex) return;
+  if (!ex) return;
+  const mode = document.getElementById('snippet_mode').value || 'prefix';
+  if (!tr && mode === 'prefix') {
+    // Auto-derive first 3 alphabetic chars when user only entered the full phrase
+    const clean = ex.replace(/^[^A-Za-zА-Яа-яЁё0-9]+/, '');
+    tr = clean.slice(0, 3).toLowerCase();
+  }
+  if (!tr) return;
   const list = state.config.snippets || (state.config.snippets = []);
   const idx = list.findIndex(s => s.trigger.toLowerCase() === tr.toLowerCase());
   if (idx >= 0) {

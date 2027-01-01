@@ -93,7 +93,35 @@ impl IndicatorStyle {
     }
 }
 
-/// User-defined text abbreviation / snippet (`мирэа` -> `ФГБОУ ВО «РТУ МИРЭА»`).
+/// Current config schema version. Older files (`< 2`) migrate autostart & default AutoFix app rules.
+pub const CURRENT_CONFIG_VERSION: u32 = 2;
+
+/// Matching mode for user snippets / abbreviations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SnippetMode {
+    /// Auto-complete by word start / prefix (`вект` / `векто` / `вектор` -> `ООО «Вектор Технологий»`). Default!
+    Prefix,
+    /// Expand only on exact short trigger match (`адр` -> `г. Москва, ул. Тверская, д. 1`).
+    Exact,
+}
+
+impl SnippetMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            SnippetMode::Prefix => "prefix",
+            SnippetMode::Exact => "exact",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "exact" => SnippetMode::Exact,
+            _ => SnippetMode::Prefix,
+        }
+    }
+}
+
+/// User-defined text abbreviation / snippet (`вект` -> `ООО «Вектор Технологий»`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Snippet {
     pub trigger: String,
@@ -102,6 +130,9 @@ pub struct Snippet {
 
 #[derive(Clone, Debug)]
 pub struct Config {
+    pub config_version: u32,
+    /// Transient flag set when migrating a legacy config (`config_version < 2`) so caller saves it immediately.
+    pub migrated: bool,
     pub enabled: bool,
     pub mode: SwitchMode,
     pub sensitivity: f32,
@@ -120,11 +151,13 @@ pub struct Config {
     pub sound_enabled: bool,
     /// Capitalize the first letter of a new word after `. `, `! `, `? ` (ON by default).
     pub auto_capitalize: bool,
+    /// Collapse accidental duplicate spaces between words (never touches line-start indentation). ON by default.
+    pub collapse_double_spaces: bool,
     pub pause_in_games: bool,
     pub pause_in_passwords: bool,
     pub auto_learn_on_undo: bool,
     pub undo_window_ms: u64,
-    /// Hardware-verified accidental CapsLock fix (`пРИВЕТ -> Привет`, immune to `iPHONE`).
+    /// Hardware-verified accidental CapsLock (`пРИВЕТ -> Привет`) & two-initial-capitals (`ПРивет -> Привет`).
     pub caps_lock_fix: bool,
     /// Opt-in: fix obvious 1-edit fast-typing typos (`првиет -> привет`). OFF by default.
     pub typo_fix: bool,
@@ -134,8 +167,9 @@ pub struct Config {
     pub auto_yo: bool,
     /// Opt-in: mirror active non-Latin layout onto keyboard Scroll Lock LED (0 extra RAM). OFF by default.
     pub scroll_lock_led: bool,
-    /// Opt-in: double-tap Shift within 320 ms to convert last word / selection (Mahou/Caramba style).
+    /// Opt-in: double-tap Shift within 320 ms to convert last word / selection.
     pub double_shift_switch: bool,
+    pub snippet_mode: SnippetMode,
     pub hotkey_convert: String,
     pub hotkey_convert_line: String,
     pub hotkey_convert_case: String,
@@ -149,6 +183,8 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            config_version: CURRENT_CONFIG_VERSION,
+            migrated: false,
             enabled: true,
             mode: SwitchMode::AutoFix,
             sensitivity: 1.0,
@@ -161,6 +197,7 @@ impl Default for Config {
             osd_duration_ms: 750,
             sound_enabled: true,
             auto_capitalize: true,
+            collapse_double_spaces: true,
             pause_in_games: true,
             pause_in_passwords: true,
             auto_learn_on_undo: true,
@@ -171,6 +208,7 @@ impl Default for Config {
             auto_yo: false,
             scroll_lock_led: false,
             double_shift_switch: false,
+            snippet_mode: SnippetMode::Prefix,
             hotkey_convert: "Ctrl+Shift+Space".to_string(),
             hotkey_convert_line: "Shift+Pause".to_string(),
             hotkey_convert_case: "Ctrl+Shift+U".to_string(),
@@ -178,11 +216,11 @@ impl Default for Config {
             hotkey_pause: "Ctrl+Alt+P".to_string(),
             start_with_os: true,
             app_rules: vec![
-                AppRule { process_name: "WindowsTerminal.exe".into(), mode: SwitchMode::ManualOnly },
-                AppRule { process_name: "cmd.exe".into(), mode: SwitchMode::ManualOnly },
-                AppRule { process_name: "powershell.exe".into(), mode: SwitchMode::ManualOnly },
-                AppRule { process_name: "Code.exe".into(), mode: SwitchMode::ManualOnly },
-                AppRule { process_name: "idea64.exe".into(), mode: SwitchMode::ManualOnly },
+                AppRule { process_name: "WindowsTerminal.exe".into(), mode: SwitchMode::AutoFix },
+                AppRule { process_name: "cmd.exe".into(), mode: SwitchMode::AutoFix },
+                AppRule { process_name: "powershell.exe".into(), mode: SwitchMode::AutoFix },
+                AppRule { process_name: "Code.exe".into(), mode: SwitchMode::AutoFix },
+                AppRule { process_name: "idea64.exe".into(), mode: SwitchMode::AutoFix },
             ],
             snippets: Vec::new(),
         }
@@ -242,6 +280,7 @@ impl Config {
                 self.osd_duration_ms = def.osd_duration_ms;
                 self.sound_enabled = def.sound_enabled;
                 self.auto_capitalize = def.auto_capitalize;
+                self.collapse_double_spaces = def.collapse_double_spaces;
                 self.pause_in_games = def.pause_in_games;
                 self.pause_in_passwords = def.pause_in_passwords;
                 self.auto_learn_on_undo = def.auto_learn_on_undo;
@@ -268,6 +307,7 @@ impl Config {
                 self.app_rules = def.app_rules;
             }
             "snippets" => {
+                self.snippet_mode = def.snippet_mode;
                 self.snippets = def.snippets;
             }
             "all" => {
@@ -279,6 +319,7 @@ impl Config {
 
     pub fn parse_toml(input: &str) -> Self {
         let mut cfg = Self::default();
+        cfg.config_version = 1; // legacy unless file specifies config_version >= 2
         let mut section = String::new();
         let mut parsed_rules: Vec<AppRule> = Vec::new();
         let mut saw_app_rules_section = false;
@@ -346,6 +387,11 @@ impl Config {
             }
 
             match key.as_str() {
+                "config_version" => {
+                    if let Ok(v) = val.parse::<u32>() {
+                        cfg.config_version = v;
+                    }
+                }
                 "enabled" => cfg.enabled = val == "true",
                 "mode" => cfg.mode = SwitchMode::from_str(&val),
                 "ui_lang" => cfg.ui_lang = val,
@@ -374,6 +420,8 @@ impl Config {
                 }
                 "sound_enabled" => cfg.sound_enabled = val == "true",
                 "auto_capitalize" => cfg.auto_capitalize = val == "true",
+                "collapse_double_spaces" => cfg.collapse_double_spaces = val == "true",
+                "snippet_mode" => cfg.snippet_mode = SnippetMode::from_str(&val),
                 "pause_in_games" => cfg.pause_in_games = val == "true",
                 "pause_in_passwords" => cfg.pause_in_passwords = val == "true",
                 "auto_learn_on_undo" => cfg.auto_learn_on_undo = val == "true",
@@ -411,13 +459,37 @@ impl Config {
         if saw_snippets_section {
             cfg.snippets = parsed_snippets;
         }
+
+        // One-time seamless migration for legacy v0.1..v0.5 configs (`config_version < 2`):
+        // - Ensure Autostart is enabled out of the box
+        // - Default built-in app rules switch from ManualOnly -> AutoFix
+        // - Switch legacy `auto` UI language to `ru`
+        if cfg.config_version < CURRENT_CONFIG_VERSION {
+            cfg.start_with_os = true;
+            if cfg.ui_lang.eq_ignore_ascii_case("auto") {
+                cfg.ui_lang = "ru".to_string();
+            }
+            for r in &mut cfg.app_rules {
+                if matches!(
+                    r.process_name.to_ascii_lowercase().as_str(),
+                    "windowsterminal.exe" | "cmd.exe" | "powershell.exe" | "code.exe" | "idea64.exe"
+                ) && r.mode == SwitchMode::ManualOnly
+                {
+                    r.mode = SwitchMode::AutoFix;
+                }
+            }
+            cfg.config_version = CURRENT_CONFIG_VERSION;
+            cfg.migrated = true;
+        }
+
         cfg
     }
 
     pub fn to_toml(&self) -> String {
-        let mut s = String::with_capacity(1024);
+        let mut s = String::with_capacity(1150);
         s.push_str("# Layo Configuration - https://github.com/TheDucklet/layo\n\n");
         s.push_str("[general]\n");
+        s.push_str(&format!("config_version = {}\n", CURRENT_CONFIG_VERSION));
         s.push_str(&format!("enabled = {}\n", self.enabled));
         s.push_str(&format!("start_with_os = {}\n", self.start_with_os));
         s.push_str(&format!("mode = \"{}\"\n", self.mode.as_str()));
@@ -437,6 +509,8 @@ impl Config {
         s.push_str(&format!("osd_duration_ms = {}\n", self.osd_duration_ms));
         s.push_str(&format!("sound_enabled = {}\n", self.sound_enabled));
         s.push_str(&format!("auto_capitalize = {}\n", self.auto_capitalize));
+        s.push_str(&format!("collapse_double_spaces = {}\n", self.collapse_double_spaces));
+        s.push_str(&format!("snippet_mode = \"{}\"\n", self.snippet_mode.as_str()));
         s.push_str(&format!("pause_in_games = {}\n", self.pause_in_games));
         s.push_str(&format!("pause_in_passwords = {}\n", self.pause_in_passwords));
         s.push_str(&format!("auto_learn_on_undo = {}\n", self.auto_learn_on_undo));

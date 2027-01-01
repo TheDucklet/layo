@@ -13,7 +13,7 @@
 //! - Atomic Undo (`Ctrl+Z` / `Cmd+Z` / `Esc`) with local auto-learning & zero-disk session stats
 
 use crate::buffer::{KeyBuffer, KeyStroke};
-use crate::config::{Config, IndicatorStyle};
+use crate::config::{Config, IndicatorStyle, SnippetMode};
 use crate::detector::{detect_wrong_layout, filter, hyphen, typo, yo, DetectionResult, ModelRegistry};
 use crate::keymap::{LayoutId, LayoutTable, ScriptFamily};
 use crate::rules::{RuleStore, SwitchMode, UndoRecord};
@@ -119,6 +119,8 @@ pub enum EngineAction {
     },
     ConvertSelection,
     ConvertSelectionCase,
+    /// Suppress the triggering keystroke cleanly without typing anything (e.g. accidental double space).
+    SwallowKey,
 }
 
 #[derive(Clone, Debug)]
@@ -146,6 +148,10 @@ pub struct Engine<'a> {
     armed_punct_awaiting_space: bool,
     /// Armed after `. ` / `! ` / `? ` so the next word's first letter is auto-capitalized.
     expect_sentence_cap: bool,
+    /// True at start of a line (after Reset / Enter / Tab) so code indentation spaces are NEVER collapsed.
+    at_line_start: bool,
+    /// True immediately after a completed word followed by `' '` so an accidental 2nd Space is swallowed.
+    last_was_word_space: bool,
     /// True after arrows or backspacing into a prior word -> never auto-switch this fragment until Space/Enter.
     suppress_until_delimiter: bool,
     /// True after a mouse click -> guard against switching word suffixes (`ин`, `ая`, `ость`, `ing`).
@@ -174,6 +180,8 @@ impl<'a> Engine<'a> {
             line_words: Vec::with_capacity(8),
             armed_punct_awaiting_space: false,
             expect_sentence_cap: false,
+            at_line_start: true,
+            last_was_word_space: false,
             suppress_until_delimiter: false,
             cursor_may_be_mid_word: false,
             last_scancode: 0,
@@ -245,6 +253,8 @@ impl<'a> Engine<'a> {
                 self.line_words.clear();
                 self.armed_punct_awaiting_space = false;
                 self.expect_sentence_cap = false;
+                self.at_line_start = true;
+                self.last_was_word_space = false;
                 self.suppress_until_delimiter = false;
                 self.cursor_may_be_mid_word = false;
                 self.last_scancode = 0;
@@ -259,6 +269,8 @@ impl<'a> Engine<'a> {
                 self.line_words.clear();
                 self.armed_punct_awaiting_space = false;
                 self.expect_sentence_cap = false;
+                self.at_line_start = true;
+                self.last_was_word_space = false;
                 self.suppress_until_delimiter = true;
                 self.cursor_may_be_mid_word = true;
                 self.repeat_streak = 0;
@@ -272,6 +284,8 @@ impl<'a> Engine<'a> {
                 self.line_words.clear();
                 self.armed_punct_awaiting_space = false;
                 self.expect_sentence_cap = false;
+                self.at_line_start = true;
+                self.last_was_word_space = false;
                 self.suppress_until_delimiter = false;
                 self.cursor_may_be_mid_word = true;
                 self.repeat_streak = 0;
@@ -280,6 +294,7 @@ impl<'a> Engine<'a> {
 
             InputEvent::Backspace => {
                 self.repeat_streak = 0;
+                self.last_was_word_space = false;
                 if self.buffer.pop().is_none() {
                     // User backspaced past the start of the current word (back into the previous word!)
                     // Never auto-switch whatever ending they type next until Space/Enter!
@@ -383,6 +398,8 @@ impl<'a> Engine<'a> {
 
                 // Any non-space printable character after `!` / `?` means no space followed immediately
                 self.armed_punct_awaiting_space = false;
+                self.at_line_start = false;
+                self.last_was_word_space = false;
 
                 if k.produced_len == 0 {
                     k.produced_len = cur_out.encode_utf16().count().max(1) as u8;
@@ -492,15 +509,35 @@ impl<'a> Engine<'a> {
         if self.buffer.is_empty() || self.buffer.is_overflowed() {
             self.buffer.clear();
             self.pending_prev_word = None;
-            if ch == ' ' && self.armed_punct_awaiting_space {
-                self.armed_punct_awaiting_space = false;
-                self.expect_sentence_cap = true;
+            if ch == ' ' {
+                let mut swallow = false;
+                if self.armed_punct_awaiting_space {
+                    self.armed_punct_awaiting_space = false;
+                    self.expect_sentence_cap = true;
+                    self.last_was_word_space = true;
+                } else if self.config.enabled
+                    && self.config.collapse_double_spaces
+                    && self.last_was_word_space
+                    && !self.at_line_start
+                    && !(self.config.pause_in_passwords && is_password)
+                    && !(self.config.pause_in_games && is_fullscreen_game)
+                    && self.rules.effective_mode(process_name, self.config.mode) != SwitchMode::Disabled
+                {
+                    swallow = true;
+                }
+                return if swallow {
+                    EngineAction::SwallowKey
+                } else {
+                    EngineAction::None
+                };
             } else {
                 self.armed_punct_awaiting_space = false;
-                if ch != ' ' {
-                    self.expect_sentence_cap = false;
-                    self.line_words.clear();
+                self.expect_sentence_cap = false;
+                self.last_was_word_space = false;
+                if ch == '\r' || ch == '\n' || ch == '\t' {
+                    self.at_line_start = true;
                 }
+                self.line_words.clear();
             }
             return EngineAction::None;
         }
@@ -508,6 +545,15 @@ impl<'a> Engine<'a> {
         let need_sentence_cap = self.expect_sentence_cap;
         self.expect_sentence_cap = false;
         self.armed_punct_awaiting_space = false;
+        if ch == ' ' {
+            self.last_was_word_space = true;
+            self.at_line_start = false;
+        } else {
+            self.last_was_word_space = false;
+            if ch == '\r' || ch == '\n' || ch == '\t' {
+                self.at_line_start = true;
+            }
+        }
 
         let keys: Vec<KeyStroke> = self.buffer.as_slice().to_vec();
         let bs_count = self.buffer.total_backspace_count();
@@ -554,20 +600,56 @@ impl<'a> Engine<'a> {
         let from_badge = cur_map.badge.clone();
         let prev_word = self.pending_prev_word.take();
 
-        // 0. User-defined Snippets / Abbreviations (e.g. `мирэа` -> `ФГБОУ ВО «РТУ МИРЭА»`,
-        //    plus dynamic `{date}`/`{дата}`, `{iso}`, `{time}`/`{время}`, `{datetime}`, `{clip}`/`{буфер}`)
-        //    Works even on the very first word after clicking into an empty input box (only guards 1-char triggers on click).
+        // 0. User-defined Snippets / Abbreviations (Dual Mode):
+        //    - `SnippetMode::Prefix` (default): typing the start of the phrase (`фгб`, `фгбо`, `фгбоу` -> `ФГБОУ ВО ...`,
+        //      or `вект`, `векто`, `вектор` -> `ООО «Вектор Технологий»`) completes the full phrase!
+        //    - `SnippetMode::Exact`: expands only on exact short trigger match (`адр` -> `г. Москва, ул. Тверская, д. 1`).
+        //    Supports dynamic `{дата}`/`{date}`, `{iso}`, `{время}`/`{time}`, `{датавремя}`, `{буфер}`/`{clip}`.
         if !self.config.snippets.is_empty() {
             let orig_low = orig_text.to_lowercase();
+            let orig_chars = orig_low.chars().count();
+            let snippet_mode = self.config.snippet_mode;
             if let Some(sn) = self
                 .config
                 .snippets
                 .iter()
                 .find(|s| {
-                    let tr = s.trigger.trim();
-                    !tr.is_empty()
-                        && (!may_be_mid_word || tr.chars().count() >= 2)
-                        && tr.to_lowercase() == orig_low
+                    let tr_low = s.trigger.trim().to_lowercase();
+                    let exp_low = s.expansion.trim().to_lowercase();
+                    if exp_low.is_empty() || orig_low == exp_low {
+                        return false;
+                    }
+                    match snippet_mode {
+                        SnippetMode::Exact => {
+                            !tr_low.is_empty()
+                                && (!may_be_mid_word || tr_low.chars().count() >= 2)
+                                && orig_low == tr_low
+                        }
+                        SnippetMode::Prefix => {
+                            // Derive effective prefix (trigger if non-empty, else first 3 chars of expansion)
+                            let prefix: String = if !tr_low.is_empty() {
+                                tr_low
+                            } else {
+                                exp_low.chars().take(3).collect()
+                            };
+                            let pref_chars = prefix.chars().count();
+                            if pref_chars < 2 || orig_chars < pref_chars {
+                                return false;
+                            }
+                            if orig_low == prefix {
+                                return true;
+                            }
+                            if !orig_low.starts_with(&prefix) {
+                                return false;
+                            }
+                            // Match longer prefix of the full expansion OR any word inside the expansion
+                            // (e.g. `фгб`/`фгбо`/`фгбоу` for `ФГБОУ ...`, `вект`/`векто`/`вектор` for `ООО «Вектор...»`)!
+                            exp_low.starts_with(&orig_low)
+                                || exp_low
+                                    .split(|c: char| !c.is_alphanumeric())
+                                    .any(|w| !w.is_empty() && w.starts_with(&orig_low))
+                        }
+                    }
                 })
                 .cloned()
             {
@@ -837,6 +919,65 @@ impl<'a> Engine<'a> {
                     badge: from_badge,
                     show_osd: self.visual_enabled(),
                 };
+            }
+        }
+
+        // 2.5. Two-Initial-Capitals fix (`ПРивет` -> `Привет`, `СПасибо` -> `Спасибо`, `THanks` -> `Thanks`)
+        //      Triggered when Shift is released 1 key too late; 100% immune to ALLCAPS (`МИРЭА`, `ФГБОУ`, `NASA`)
+        //      and camelCase (`iPhone`, `macOS`).
+        if self.config.caps_lock_fix
+            && mode == SwitchMode::AutoFix
+            && !may_be_mid_word
+            && orig_text.chars().all(|c| c.is_alphabetic())
+        {
+            let mut ch_it = orig_text.chars();
+            if let (Some(c0), Some(c1), Some(c2)) = (ch_it.next(), ch_it.next(), ch_it.next()) {
+                if c0.is_uppercase()
+                    && c1.is_uppercase()
+                    && c2.is_lowercase()
+                    && ch_it.all(|c| c.is_lowercase())
+                    && orig_text.chars().count() >= 4
+                {
+                    let lower = orig_text.to_lowercase();
+                    let valid_in_cur = self
+                        .models
+                        .get(&cur_map.lang_code)
+                        .map(|m| {
+                            m.has_dict_word(&lower)
+                                || {
+                                    let ev = m.evaluate_word(&lower);
+                                    ev.unseen_trigrams == 0 && ev.score > 12.0
+                                }
+                        })
+                        .unwrap_or(false);
+                    if valid_in_cur {
+                        let fixed = capitalize_first_letter(&lower);
+                        self.update_sentence_cap_after_token(&fixed, ch);
+                        self.fixed_count = self.fixed_count.saturating_add(1);
+                        self.last_undo = Some(UndoRecord {
+                            original_keys: keys,
+                            original_text: orig_text,
+                            replaced_text: fixed.clone(),
+                            delimiter: Some(ch),
+                            from_layout: current_layout,
+                            from_badge: from_badge.clone(),
+                            to_layout: current_layout,
+                            to_badge: from_badge.clone(),
+                            skip_learn_ignore: true,
+                            timestamp_ms,
+                        });
+                        return EngineAction::AutoReplace {
+                            target_layout: current_layout,
+                            backspace_count: bs_count,
+                            replacement: fixed,
+                            delimiter: Some(ch),
+                            from_badge: from_badge.clone(),
+                            to_badge: from_badge,
+                            feedback: FeedbackKind::Fix,
+                            show_osd: self.visual_enabled(),
+                        };
+                    }
+                }
             }
         }
 

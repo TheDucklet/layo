@@ -645,7 +645,7 @@ pub fn enumerate_user_apps() -> Vec<(String, String)> {
     list
 }
 
-fn friendly_app_label(exe_name: &str, window_title: &str) -> String {
+fn friendly_app_label(exe_name: &str, _window_title: &str) -> String {
     let low = exe_name.to_ascii_lowercase();
     match low.as_str() {
         "chrome.exe" => return "Google Chrome".into(),
@@ -659,6 +659,7 @@ fn friendly_app_label(exe_name: &str, window_title: &str) -> String {
         "discord.exe" => return "Discord".into(),
         "code.exe" => return "Visual Studio Code".into(),
         "cursor.exe" => return "Cursor".into(),
+        "antigravity.exe" => return "Antigravity".into(),
         "windowsterminal.exe" => return "Windows Terminal".into(),
         "winword.exe" => return "Microsoft Word".into(),
         "excel.exe" => return "Microsoft Excel".into(),
@@ -681,21 +682,16 @@ fn friendly_app_label(exe_name: &str, window_title: &str) -> String {
         "obs64.exe" => return "OBS Studio".into(),
         "vlc.exe" => return "VLC Media Player".into(),
         "postman.exe" => return "Postman".into(),
+        "v2raytun.exe" => return "V2RayTun".into(),
         _ => {}
     }
 
-    // Derive a neat label from exe stem or trailing window title segment
+    // Use clean capitalized executable stem (never a truncated document/chat tab title!)
     let stem = exe_name
         .strip_suffix(".exe")
         .or_else(|| exe_name.strip_suffix(".EXE"))
         .unwrap_or(exe_name);
-    let candidate = window_title
-        .rsplit(" - ")
-        .next()
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && s.chars().count() <= 28)
-        .unwrap_or(stem);
-    let mut chars = candidate.chars();
+    let mut chars = stem.chars();
     match chars.next() {
         Some(c) => format!("{}{}", c.to_uppercase(), chars.as_str()),
         None => exe_name.to_string(),

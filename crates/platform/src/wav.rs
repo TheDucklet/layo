@@ -1,33 +1,29 @@
-//! Shared zero-dependency 44.1 kHz 16-bit PCM WAV micro-chime synthesizer (~4 KB per chime).
-//! Used natively on Windows (`PlaySoundW`), macOS (`AudioToolbox`), and Linux (`pw-play`/`paplay`/`aplay`).
+//! Shared zero-dependency 44.1 kHz 16-bit PCM micro-chime synthesizer (~4 KB per chime).
+//! - Windows uses raw PCM (`synth_pcm`) directly with persistent low-latency `waveOutOpen` (< 5 ms!)
+//! - macOS (`AudioToolbox`) & Linux (`pw-play`/`paplay`/`aplay`) use standard WAV (`synth_wav`).
 
 use layo_core::engine::FeedbackKind;
 use std::f32::consts::TAU;
 
-/// Synthesize a crisp, pleasant, ultra-short PCM WAV buffer for `kind`.
-pub fn synth_wav(kind: FeedbackKind) -> Vec<u8> {
+pub const SAMPLE_RATE: u32 = 44_100;
+
+/// Synthesize raw 44.1 kHz 16-bit mono signed PCM bytes (no header) for `kind`.
+pub fn synth_pcm(kind: FeedbackKind) -> Vec<u8> {
     match kind {
-        // Soft 46 ms rising harmonic drop (E5 -> B5) for layout switch
-        FeedbackKind::LayoutSwitch => build_two_tone_wav(659.25, 987.77, 46, 0.25, 13.0),
-        // Soft 46 ms descending tone (G5 -> C5) for Undo (`Ctrl+Z` / `Cmd+Z`)
-        FeedbackKind::Undo => build_two_tone_wav(783.99, 523.25, 46, 0.23, 14.0),
-        // Subtle 30 ms glassy micro-tick (A5 -> C6) for snippets / auto-cap / auto-ё / typos
-        FeedbackKind::Fix => build_two_tone_wav(880.0, 1046.5, 30, 0.17, 9.0),
+        // Crisp 44 ms rising soft water-drop harmonic (E5 -> B5) for layout switch
+        FeedbackKind::LayoutSwitch => build_two_tone_pcm(659.25, 987.77, 44, 0.28, 12.0),
+        // Soft 44 ms descending tone (G5 -> C5) for Undo (`Ctrl+Z` / `Cmd+Z`)
+        FeedbackKind::Undo => build_two_tone_pcm(783.99, 523.25, 44, 0.25, 13.0),
+        // Subtle 28 ms crisp wooden/glass micro-tick (A5 -> C6) for snippets / auto-cap / auto-ё / typos
+        FeedbackKind::Fix => build_two_tone_pcm(880.0, 1046.5, 28, 0.20, 8.5),
     }
 }
 
-fn build_two_tone_wav(
-    f_start: f32,
-    f_end: f32,
-    duration_ms: u32,
-    gain: f32,
-    decay_ms: f32,
-) -> Vec<u8> {
-    const SAMPLE_RATE: u32 = 44_100;
-    let total_samples = ((SAMPLE_RATE * duration_ms) / 1000) as usize;
-    let data_bytes = (total_samples * 2) as u32;
-    let mut wav = Vec::with_capacity(44 + data_bytes as usize);
-
+/// Synthesize a complete 44-byte RIFF PCM WAV buffer for `kind`.
+pub fn synth_wav(kind: FeedbackKind) -> Vec<u8> {
+    let pcm = synth_pcm(kind);
+    let data_bytes = pcm.len() as u32;
+    let mut wav = Vec::with_capacity(44 + pcm.len());
     wav.extend_from_slice(b"RIFF");
     wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
     wav.extend_from_slice(b"WAVE");
@@ -41,9 +37,22 @@ fn build_two_tone_wav(
     wav.extend_from_slice(&16u16.to_le_bytes());
     wav.extend_from_slice(b"data");
     wav.extend_from_slice(&data_bytes.to_le_bytes());
+    wav.extend_from_slice(&pcm);
+    wav
+}
 
-    let attack_s = 0.0028f32;
-    let release_s = 0.006f32;
+fn build_two_tone_pcm(
+    f_start: f32,
+    f_end: f32,
+    duration_ms: u32,
+    gain: f32,
+    decay_ms: f32,
+) -> Vec<u8> {
+    let total_samples = ((SAMPLE_RATE * duration_ms) / 1000) as usize;
+    let mut pcm = Vec::with_capacity(total_samples * 2);
+
+    let attack_s = 0.0022f32; // 2.2 ms instant click-free attack
+    let release_s = 0.005f32;
     let total_s = duration_ms as f32 / 1000.0;
     let decay_s = decay_ms / 1000.0;
     let mut phase1 = 0.0f32;
@@ -73,8 +82,8 @@ fn build_two_tone_wav(
 
         let sample_f = (phase1.sin() * 0.84 + phase2.sin() * 0.16) * env * gain;
         let sample_i16 = (sample_f.clamp(-1.0, 1.0) * 32_767.0) as i16;
-        wav.extend_from_slice(&sample_i16.to_le_bytes());
+        pcm.extend_from_slice(&sample_i16.to_le_bytes());
     }
 
-    wav
+    pcm
 }
