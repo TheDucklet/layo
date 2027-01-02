@@ -38,4 +38,4 @@
 📩 **Commercial Licensing Inquiries:**
 Please contact the author directly:
 - **GitHub:** [github.com/TheDucklet](https://github.com/TheDucklet)
-- **Direct contact (Telegram / Email):** *(add your preferred contact handle/email directly on GitHub)*
+- **Direct contact (Email):** nidzitka@gmail.com
