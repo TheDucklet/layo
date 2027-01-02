@@ -10,7 +10,7 @@
 
 <p>
   <a href="https://github.com/TheDucklet/layo/releases/latest"><img src="https://img.shields.io/github/v/release/TheDucklet/layo?display_name=tag&color=18181b" alt="Release" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-18181b.svg" alt="MIT License" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0-18181b.svg" alt="PolyForm Noncommercial License 1.0.0" /></a>
   <img src="https://img.shields.io/badge/RAM-~2%20MB-18181b.svg" alt="RAM ~2 MB" />
   <img src="https://img.shields.io/badge/offline-100%25-18181b.svg" alt="100% Offline" />
   <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux%20(X11%20%2B%20Wayland)-18181b.svg" alt="Platforms" />
@@ -71,7 +71,7 @@
 
 | Параметр | **Layo** | Punto Switcher | Caramba Switcher | Mahou | EveryLang |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| **Open Source (MIT)** | ✅ | ❌ | ❌ | ✅ | ❌ |
+| **Открытый код (бесплатно для личного использования)** | ✅ | ❌ | ❌ | ✅ | ❌ |
 | **100% офлайн / без телеметрии** | ✅ | ❌ | ❌ | ✅ | ⚠️ |
 | **Без навязанного софта и подписок** | ✅ | ❌ | ❌ (Pro) | ✅ | ❌ (Pro) |
 | **Потребление RAM в фоне** | **~2 МБ** | ~25–60 МБ | ~20–40 МБ | ~25–50 МБ | ~40–90 МБ |
@@ -146,4 +146,9 @@ cargo build --release -p layo
 
 ## Лицензия
 
-MIT © [Nikita (TheDucklet)](https://github.com/TheDucklet)
+> Required Notice: Copyright 2026–2027 Nikita (TheDucklet) (https://github.com/TheDucklet/layo)
+
+- **Личное и некоммерческое использование:** бесплатно по лицензии [**PolyForm Noncommercial 1.0.0**](LICENSE) (личный ПК, учёба, хобби, некоммерческие и образовательные организации).
+- **Коммерческое использование (компании, корпоративное внедрение, продажа / встраивание в коммерческие продукты):** требуется отдельная коммерческая лицензия — подробнее в [**COMMERCIAL_LICENSE.md**](COMMERCIAL_LICENSE.md).
+
+© [Nikita (TheDucklet)](https://github.com/TheDucklet)

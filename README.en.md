@@ -10,7 +10,7 @@
 
 <p>
   <a href="https://github.com/TheDucklet/layo/releases/latest"><img src="https://img.shields.io/github/v/release/TheDucklet/layo?display_name=tag&color=18181b" alt="Release" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-18181b.svg" alt="MIT License" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0-18181b.svg" alt="PolyForm Noncommercial License 1.0.0" /></a>
   <img src="https://img.shields.io/badge/RAM-~2%20MB-18181b.svg" alt="RAM ~2 MB" />
   <img src="https://img.shields.io/badge/offline-100%25-18181b.svg" alt="100% Offline" />
   <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux%20(X11%20%2B%20Wayland)-18181b.svg" alt="Platforms" />
@@ -65,7 +65,7 @@ Forgot to switch your keyboard layout and typed `ghbdtn` instead of `приве�
 
 | Feature | **Layo** | Punto Switcher | Caramba Switcher | Mahou | EveryLang |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| **Open Source (MIT)** | ✅ | ❌ | ❌ | ✅ | ❌ |
+| **Source-Available (Free for personal use)** | ✅ | ❌ | ❌ | ✅ | ❌ |
 | **100% Offline / Zero Telemetry** | ✅ | ❌ | ❌ | ✅ | ⚠️ |
 | **No Bundled Bloatware / Subscriptions** | ✅ | ❌ | ❌ (Pro) | ✅ | ❌ (Pro) |
 | **Background RAM** | **~2 MB** | ~25–60 MB | ~20–40 MB | ~25–50 MB | ~40–90 MB |
@@ -121,4 +121,9 @@ cargo build --release -p layo
 
 ## License
 
-MIT © [Nikita (TheDucklet)](https://github.com/TheDucklet)
+> Required Notice: Copyright 2026–2027 Nikita (TheDucklet) (https://github.com/TheDucklet/layo)
+
+- **Personal & noncommercial use:** free under the [**PolyForm Noncommercial License 1.0.0**](LICENSE) (personal computers, study, hobby projects, educational & noncommercial organizations).
+- **Commercial use (companies, enterprise deployment, bundling or reselling in commercial products):** requires a separate commercial license — see [**COMMERCIAL_LICENSE.md**](COMMERCIAL_LICENSE.md) to contact the author.
+
+© [Nikita (TheDucklet)](https://github.com/TheDucklet)

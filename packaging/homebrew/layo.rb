@@ -4,7 +4,7 @@ class Layo < Formula
   desc "Ultra-lightweight (~2 MB RAM), 100% offline automatic keyboard layout switcher"
   homepage "https://github.com/TheDucklet/layo"
   version "0.6.5"
-  license "MIT"
+  license "PolyForm-Noncommercial-1.0.0"
 
   on_macos do
     if Hardware::CPU.arm?
