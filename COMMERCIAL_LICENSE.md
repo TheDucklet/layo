@@ -19,7 +19,7 @@
 📩 **Как получить коммерческую лицензию:**
 Напишите автору напрямую:
 - **GitHub:** [github.com/TheDucklet](https://github.com/TheDucklet) (или откройте запрос в разделе Issues / Discussions)
-- **Прямой контакт (Telegram / Email):** nidzitka@gmail.com
+- **Прямой контакт (Email):** nidzitka@gmail.com
 
 ---
 
